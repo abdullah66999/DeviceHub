@@ -550,7 +550,10 @@ class BluetoothBatteryScanner:
             if self._cfgmgr.CM_Get_Device_ID_ListW(None, buf, buf_len.value, 0x100) != 0:
                 return []
             raw = ctypes.wstring_at(buf, buf_len.value)
-            dev_ids = [s for s in raw.split("\0") if s and "BTH" in s.upper()]
+            dev_ids = [
+                s for s in raw.split("\0")
+                if s and ("BTHENUM" in s.upper() or "BTHLE\\" in s.upper() or "BTHLEDEVICE" in s.upper())
+            ]
 
             by_name = {}
             for node_id in dev_ids:
@@ -565,15 +568,20 @@ class BluetoothBatteryScanner:
                 ) == 0
                 pct = int(val.value) if (has_batt and 0 <= int(val.value) <= 100) else None
 
+                dev_class = self._read_str_prop(devinst, _KEY_CLASS)
+                # Если батарея не отдаётся, берём только реальную периферию (аудио/HID), а не системные службы
+                if pct is None and dev_class.lower() not in ("audioendpoint", "media", "mouse", "keyboard", "hidclass", "xboxcomposite"):
+                    continue
+
                 name = self._read_str_prop(devinst, _KEY_FRIENDLY) or self._read_str_prop(devinst, _KEY_NAME)
                 if not name:
                     continue
                 low_name = name.lower()
-                # Пропускаем системные Bluetooth-адаптеры и внутренние службы Windows
-                if any(skip in low_name for skip in ("enumerator", "adapter", "radio", "avrcp", "transport", "rfcomm", "le_")):
+                if any(skip in low_name for skip in (
+                    "enumerator", "перечислитель", "adapter", "адаптер", "radio", "радио",
+                    "personal area", "avrcp", "transport", "rfcomm", "microsoft bluetooth", "btle device"
+                )):
                     continue
-
-                dev_class = self._read_str_prop(devinst, _KEY_CLASS)
                 short_hash = hashlib.md5(low_name.encode("utf-8")).hexdigest()[:8]
                 prev = by_name.get(low_name)
                 # Если у одного BT-устройства несколько узлов, приоритет отдаём тому, где есть заряд!
