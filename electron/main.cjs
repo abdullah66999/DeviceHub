@@ -68,6 +68,7 @@ if (!gotLock) {
 
 let mainWindow = null;
 let tray = null;
+const deviceTrays = new Map(); // deviceId -> { tray, sig }
 let daemonProc = null;
 let isQuitting = false;
 let latestState = null;
@@ -169,17 +170,27 @@ function formatDeviceTrayLine(dev) {
   return `${dev.name}: ${pct}${suffix}`;
 }
 
+function destroyDeviceTrays() {
+  for (const entry of deviceTrays.values()) {
+    try { entry.tray.destroy(); } catch {}
+  }
+  deviceTrays.clear();
+}
+
+function destroyMainTray() {
+  if (tray) {
+    try { tray.destroy(); } catch {}
+    tray = null;
+  }
+}
+
 function updateTrayFromState(state) {
-  if (!tray || !state) return;
+  if (!state) return;
   const devices = state.devices || [];
   const snapActive = Boolean(state.input?.snapTapActive);
   const snapManual = Boolean(state.config?.snapTapEnabled);
 
   try {
-    const tooltipLines = ['DeviceHub', ...devices.map(formatDeviceTrayLine)];
-    if (snapActive) tooltipLines.push('Snap Tap: ВКЛ');
-    tray.setToolTip(tooltipLines.join('\n'));
-
     const deviceItems = devices.map((dev) => ({
       label: formatDeviceTrayLine(dev),
       click: () => showWindow(dev.id),
@@ -189,7 +200,7 @@ function updateTrayFromState(state) {
       { label: 'Открыть DeviceHub', click: () => showWindow() },
       { type: 'separator' },
       ...deviceItems,
-      { type: 'separator' },
+      ...(deviceItems.length > 0 ? [{ type: 'separator' }] : []),
       {
         label: 'Snap Tap (SOCD)',
         type: 'checkbox',
@@ -212,6 +223,56 @@ function updateTrayFromState(state) {
       },
     ]);
 
+    // Если есть добавленные устройства — показываем в трее отдельный живой стикер+процент по каждому устройству!
+    if (devices.length > 0) {
+      destroyMainTray();
+      const activeIds = new Set(devices.map((d) => d.id));
+      for (const [id, entry] of deviceTrays.entries()) {
+        if (!activeIds.has(id)) {
+          try { entry.tray.destroy(); } catch {}
+          deviceTrays.delete(id);
+        }
+      }
+
+      for (const dev of devices) {
+        const sig = `${dev.kind}:${dev.percent}:${dev.charging}:${dev.connected}`;
+        const tooltip = formatDeviceTrayLine(dev) + (snapActive ? '\nSnap Tap: ВКЛ' : '');
+        let entry = deviceTrays.get(dev.id);
+        const img = dev.trayIcon
+          ? nativeImage.createFromDataURL(dev.trayIcon)
+          : nativeImage.createFromPath(fs.existsSync(APP_ICO_PATH) ? APP_ICO_PATH : APP_PNG_PATH);
+
+        if (!entry) {
+          const dt = new Tray(img);
+          dt.on('click', () => {
+            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+              hideWindowToTray();
+            } else {
+              showWindow(dev.id);
+            }
+          });
+          entry = { tray: dt, sig };
+          deviceTrays.set(dev.id, entry);
+        } else if (entry.sig !== sig) {
+          entry.tray.setImage(img);
+          entry.sig = sig;
+        }
+        entry.tray.setToolTip(tooltip);
+        entry.tray.setContextMenu(menu);
+      }
+      return;
+    }
+
+    // Если список устройств пуст (чистый старт) — держим основную иконку DeviceHub
+    destroyDeviceTrays();
+    if (!tray) {
+      createTray();
+    }
+    if (!tray) return;
+
+    const tooltipLines = ['DeviceHub', 'Нет добавленных устройств'];
+    if (snapActive) tooltipLines.push('Snap Tap: ВКЛ');
+    tray.setToolTip(tooltipLines.join('\n'));
     tray.setContextMenu(menu);
   } catch {}
 }
@@ -446,6 +507,8 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  destroyDeviceTrays();
+  destroyMainTray();
   sendDaemonCommand({ action: 'quit' });
   if (daemonProc && !daemonProc.killed) {
     try {

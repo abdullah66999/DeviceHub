@@ -36,6 +36,7 @@ from device_scanner import (
     auto_fetch_device_image,
     BUILTIN_ASSETS_BY_VIDPID,
 )
+from tray_icons import render_tray_sticker_data_url
 
 # На новом ПК список изначально пустой — пользователь добавляет реальные устройства через «+»
 DEFAULT_USER_DEVICES = []
@@ -256,6 +257,9 @@ class DeviceHubDaemon:
                 merged["image"] = udev.get("image") or f"./assets/{uid}.png"
                 merged["tint"] = "white"
                 merged["isCustom"] = uid not in ("mchose_v9_pro", "attack_shark_x3", "ajazz_ak820_max")
+                merged["trayIcon"] = render_tray_sticker_data_url(
+                    merged["kind"], merged.get("percent"), merged.get("charging", False), merged.get("connected", False)
+                )
                 result.append(merged)
             else:
                 # Обычное USB / радиоканальное устройство: проверяем реальное наличие в USB
@@ -266,11 +270,12 @@ class DeviceHubDaemon:
                 )
                 saved_batt = cache.get(uid)
                 pct = saved_batt.get("percent") if isinstance(saved_batt, dict) else None
+                kind = udev.get("kind") or "mouse"
                 result.append({
                     "id": uid,
                     "name": udev.get("name") or "Устройство",
                     "shortName": udev.get("shortName") or udev.get("name") or "Устройство",
-                    "kind": udev.get("kind") or "mouse",
+                    "kind": kind,
                     "brand": udev.get("brand") or "",
                     "vid": vid or "0000",
                     "pid": pid or "0000",
@@ -284,6 +289,7 @@ class DeviceHubDaemon:
                     "lastUpdated": None,
                     "extra": {},
                     "isCustom": True,
+                    "trayIcon": render_tray_sticker_data_url(kind, pct, False, present),
                 })
         return result
 
