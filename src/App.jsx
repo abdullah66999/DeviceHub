@@ -13,6 +13,7 @@ import {
   Headphones,
   Mouse,
   Keyboard,
+  Gamepad2,
   BatteryMedium,
   Trash2,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import { AddDeviceModal } from './components/AddDeviceModal.jsx';
 function getKindIcon(kind) {
   if (kind === 'headset') return Headphones;
   if (kind === 'keyboard') return Keyboard;
+  if (kind === 'gamepad') return Gamepad2;
   return Mouse;
 }
 
@@ -711,6 +713,44 @@ export default function App() {
                 onUpdateConfig={handleUpdateConfig}
                 onSetKeyboardSystem={handleSetKeyboardSystem}
               />
+            )}
+            {activeDevice.kind === 'gamepad' && (
+              <div className="liquid-glass rounded-[28px] p-6 flex flex-col gap-4 stagger-reveal">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-center">
+                      <Gamepad2 className="w-5 h-5 text-[#007AFF]" />
+                    </div>
+                    <div>
+                      <div className="text-[16px] font-bold">{activeDevice.name}</div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        {activeDevice.extra?.protocol || 'USB / Bluetooth контроллер'} · {activeDevice.vid}:{activeDevice.pid}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePollNow}
+                    className="px-4 py-2 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12.5px] font-semibold ios-spring cursor-pointer"
+                  >
+                    Обновить заряд
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-[var(--glass-subtle)] px-4 py-3">
+                    <div className="text-[11.5px] text-[var(--text-secondary)]">Заряд батареи</div>
+                    <div className="text-[22px] font-bold tabular-nums mt-0.5">
+                      {activeDevice.percent !== null ? `${activeDevice.percent}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-[var(--glass-subtle)] px-4 py-3">
+                    <div className="text-[11.5px] text-[var(--text-secondary)]">Статус</div>
+                    <div className="text-[15px] font-semibold mt-1">
+                      {activeDevice.charging ? 'Заряжается' : activeDevice.connected ? 'Подключён' : 'Отключён'}
+                    </div>
+                  </div>
+                </div>
+              </div>
             )}
           </section>
         </div>

@@ -11,6 +11,7 @@ const {
   nativeImage,
   protocol,
   session,
+  clipboard,
 } = require('electron');
 
 protocol.registerSchemesAsPrivileged([
@@ -325,6 +326,14 @@ function startPythonDaemon() {
         } else if (msg.type === 'scan_result') {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('daemon:scan-result', msg.devices || []);
+          }
+        } else if (msg.type === 'diagnostics') {
+          if (msg.text) clipboard.writeText(String(msg.text));
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('daemon:toast', {
+              title: 'DeviceHub',
+              body: 'HID-диагностика скопирована в буфер обмена',
+            });
           }
         } else if (msg.type === 'low_battery') {
           if (Notification.isSupported()) {

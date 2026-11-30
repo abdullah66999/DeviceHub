@@ -322,12 +322,14 @@ class AjazzAk820MaxDriver:
 def _infer_kind_from_text(name: str, dev_class: str = "") -> str:
     low = (name or "").lower()
     cls = (dev_class or "").lower()
-    if any(w in low for w in ("headset", "headphone", "airpods", "buds", "g435", "g733", "pro x", "cloud", "barracuda", "audio", "ear")):
-        if "superlight" not in low and "mouse" not in low:
+    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con")):
+        return "gamepad"
+    if any(w in low for w in ("headset", "headphone", "airpods", "buds", "g435", "g733", "pro x", "cloud", "barracuda", "arctis", "nova", "blackshark", "audio", "ear")):
+        if "superlight" not in low and "mouse" not in low and "viper" not in low:
             return "headset"
-    if any(w in low for w in ("keyboard", "kbd", "g915", "g715", "mx keys", "keychron", "ak820")):
+    if any(w in low for w in ("keyboard", "kbd", "g915", "g715", "mx keys", "keychron", "ak820", "wooting")):
         return "keyboard"
-    if any(w in low for w in ("mouse", "superlight", "viper", "g305", "g502", "g703", "mx master", "mx anywhere", "deathadder")):
+    if any(w in low for w in ("mouse", "superlight", "viper", "g305", "g502", "g703", "mx master", "mx anywhere", "deathadder", "aerox", "vxe")):
         return "mouse"
     if "audio" in cls or "media" in cls:
         return "headset"
@@ -558,19 +560,26 @@ class BluetoothBatteryScanner:
                 prop_type = wintypes.ULONG(0)
                 val = ctypes.c_ubyte(0)
                 sz = wintypes.ULONG(1)
-                if self._cfgmgr.CM_Get_DevNode_PropertyW(
+                has_batt = self._cfgmgr.CM_Get_DevNode_PropertyW(
                     devinst, ctypes.byref(_KEY_BT_BATT), ctypes.byref(prop_type), ctypes.byref(val), ctypes.byref(sz), 0
-                ) != 0:
-                    continue
-                pct = int(val.value)
-                if not (0 <= pct <= 100):
-                    continue
+                ) == 0
+                pct = int(val.value) if (has_batt and 0 <= int(val.value) <= 100) else None
+
                 name = self._read_str_prop(devinst, _KEY_FRIENDLY) or self._read_str_prop(devinst, _KEY_NAME)
                 if not name:
                     continue
+                low_name = name.lower()
+                # Пропускаем системные Bluetooth-адаптеры и внутренние службы Windows
+                if any(skip in low_name for skip in ("enumerator", "adapter", "radio", "avrcp", "transport", "rfcomm", "le_")):
+                    continue
+
                 dev_class = self._read_str_prop(devinst, _KEY_CLASS)
-                short_hash = hashlib.md5(name.lower().encode("utf-8")).hexdigest()[:8]
-                by_name[name.lower()] = {
+                short_hash = hashlib.md5(low_name.encode("utf-8")).hexdigest()[:8]
+                prev = by_name.get(low_name)
+                # Если у одного BT-устройства несколько узлов, приоритет отдаём тому, где есть заряд!
+                if prev and prev.get("percent") is not None and pct is None:
+                    continue
+                by_name[low_name] = {
                     "id": f"bt_{short_hash}",
                     "name": name,
                     "kind": _infer_kind_from_text(name, dev_class),
@@ -587,3 +596,390 @@ class BluetoothBatteryScanner:
             return list(by_name.values())
         except Exception:
             return []
+
+
+class RazerHidDriver:
+    """Драйвер батареи для беспроводных устройств Razer (VID 1532) по протоколу OpenRazer 90B."""
+
+    VID = 0x1532
+
+    def __init__(self):
+        self._cache = {}
+
+    @staticmethod
+    def _razer_cmd(h, cmd_class: int, cmd_id: int, data_size: int = 2):
+        # 90-байтный Razer USB report + report_id 0x00
+        pkt = bytearray(91)
+        pkt[0] = 0x00
+        pkt[1] = 0x00  # status = new command
+        pkt[2] = 0x1F  # transaction_id
+        pkt[6] = data_size
+        pkt[7] = cmd_class
+        pkt[8] = cmd_id
+        crc = 0
+        for b in pkt[3:89]:
+            crc ^= b
+        pkt[89] = crc
+        try:
+            h.send_feature_report(bytes(pkt))
+            time.sleep(0.03)
+            resp = h.get_feature_report(0x00, 91)
+            if resp and len(resp) >= 12 and resp[1] == 0x02:
+                return resp
+        except Exception:
+            pass
+        return None
+
+    def poll(self) -> dict:
+        devs = [d for d in hid.enumerate(self.VID, 0) if d.get("interface_number") in (0, 2, 3)]
+        if not devs:
+            return dict(self._cache)
+
+        seen_pids = set()
+        for d in devs:
+            pid = int(d.get("product_id") or 0)
+            if pid in seen_pids:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                r_bat = self._razer_cmd(h, 0x07, 0x80, 2)
+                if not r_bat:
+                    continue
+                seen_pids.add(pid)
+                raw_lvl = int(r_bat[10])
+                pct = max(0, min(100, round(raw_lvl * 100 / 255)))
+                r_chg = self._razer_cmd(h, 0x07, 0x84, 2)
+                charging = bool(r_chg and r_chg[10] == 1)
+                name = (d.get("product_string") or f"Razer ({pid:04X})").strip()
+                dev_id = f"razer_{pid:04x}"
+                self._cache[dev_id] = {
+                    "id": dev_id,
+                    "name": name if "razer" in name.lower() else f"Razer {name}",
+                    "kind": _infer_kind_from_text(name),
+                    "vid": f"{self.VID:04X}",
+                    "pid": f"{pid:04X}",
+                    "donglePresent": True,
+                    "connected": True,
+                    "sleeping": False,
+                    "percent": pct,
+                    "charging": charging,
+                    "lastUpdated": int(time.time() * 1000),
+                    "extra": {"protocol": "Razer HID"},
+                }
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        return dict(self._cache)
+
+
+class SteelSeriesHidDriver:
+    """Драйвер батареи для гарнитур и мышек SteelSeries (VID 1038, Arctis / Nova)."""
+
+    VID = 0x1038
+
+    def __init__(self):
+        self._cache = {}
+
+    def poll(self) -> dict:
+        devs = [d for d in hid.enumerate(self.VID, 0) if int(d.get("usage_page") or 0) >= 0xFF00]
+        if not devs:
+            return dict(self._cache)
+
+        seen_pids = set()
+        for d in devs:
+            pid = int(d.get("product_id") or 0)
+            if pid in seen_pids:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+                for cmd in (bytes([0x06, 0x18] + [0] * 30), bytes([0x00, 0xB0] + [0] * 62)):
+                    try:
+                        h.write(cmd)
+                        time.sleep(0.05)
+                        r = h.read(64)
+                        if r and len(r) >= 4:
+                            val = int(r[2]) if r[0] == 0x06 else int(r[2])
+                            pct = val * 25 if 0 <= val <= 4 else (val if 0 <= val <= 100 else None)
+                            if pct is not None:
+                                seen_pids.add(pid)
+                                name = (d.get("product_string") or f"SteelSeries ({pid:04X})").strip()
+                                dev_id = f"steelseries_{pid:04x}"
+                                self._cache[dev_id] = {
+                                    "id": dev_id,
+                                    "name": name if "steelseries" in name.lower() else f"SteelSeries {name}",
+                                    "kind": _infer_kind_from_text(name),
+                                    "vid": f"{self.VID:04X}",
+                                    "pid": f"{pid:04X}",
+                                    "donglePresent": True,
+                                    "connected": True,
+                                    "sleeping": False,
+                                    "percent": min(100, pct),
+                                    "charging": len(r) >= 4 and r[3] == 1,
+                                    "lastUpdated": int(time.time() * 1000),
+                                    "extra": {"protocol": "SteelSeries HID"},
+                                }
+                                break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        return dict(self._cache)
+
+
+class HyperXHidDriver:
+    """Драйвер батареи для беспроводных гарнитур HyperX (VID 0951 / 03F0)."""
+
+    VIDS = (0x0951, 0x03F0)
+
+    def __init__(self):
+        self._cache = {}
+
+    def poll(self) -> dict:
+        devs = [
+            d for vid in self.VIDS for d in hid.enumerate(vid, 0)
+            if int(d.get("usage_page") or 0) >= 0xFF00
+        ]
+        if not devs:
+            return dict(self._cache)
+
+        seen = set()
+        for d in devs:
+            vid = int(d.get("vendor_id") or 0)
+            pid = int(d.get("product_id") or 0)
+            if (vid, pid) in seen:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+                for cmd in (bytes([0x21, 0xFF, 0x05] + [0] * 61), bytes([0x06, 0x00, 0x02] + [0] * 61)):
+                    try:
+                        h.write(cmd)
+                        time.sleep(0.05)
+                        r = h.read(64)
+                        if r and len(r) >= 8:
+                            cand = [int(x) for x in r[3:8] if 0 < int(x) <= 100]
+                            if cand:
+                                seen.add((vid, pid))
+                                name = (d.get("product_string") or f"HyperX ({pid:04X})").strip()
+                                dev_id = f"hyperx_{pid:04x}"
+                                self._cache[dev_id] = {
+                                    "id": dev_id,
+                                    "name": name if "hyperx" in name.lower() else f"HyperX {name}",
+                                    "kind": "headset",
+                                    "vid": f"{vid:04X}",
+                                    "pid": f"{pid:04X}",
+                                    "donglePresent": True,
+                                    "connected": True,
+                                    "sleeping": False,
+                                    "percent": cand[0],
+                                    "charging": False,
+                                    "lastUpdated": int(time.time() * 1000),
+                                    "extra": {"protocol": "HyperX HID"},
+                                }
+                                break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        return dict(self._cache)
+
+
+class Compx24GDriver:
+    """Универсальный опрос 2.4 ГГц мышек на чипах Compx (VXE, VGN, Darmoshark, др. Attack Shark / MCHOSE)."""
+
+    VIDS = (0x3554, 0x373B, 0x25A7, 0x1D57)
+
+    def __init__(self):
+        self._cache = {}
+
+    def poll(self) -> dict:
+        devs = [
+            d for vid in self.VIDS for d in hid.enumerate(vid, 0)
+            if not (vid == 0x1D57 and int(d.get("product_id") or 0) == 0xFA60)
+            and d.get("interface_number") == 2 and d.get("usage_page") == 0x000A
+        ]
+        if not devs:
+            return dict(self._cache)
+
+        for d in devs:
+            vid = int(d.get("vendor_id") or 0)
+            pid = int(d.get("product_id") or 0)
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                deadline = time.monotonic() + 0.12
+                while time.monotonic() < deadline:
+                    r = h.read(64)
+                    if r and len(r) >= 5 and r[0] == 0x03 and r[2] in (0x40, 0x41) and r[4] <= 100:
+                        model = int(r[1])
+                        st = int(r[3])
+                        raw_val = int(r[4])
+                        pct = min(100, raw_val * 10) if model == 0x10 and raw_val <= 10 else raw_val
+                        name = (d.get("product_string") or f"Wireless Mouse ({pid:04X})").strip()
+                        dev_id = f"custom_{vid:04x}_{pid:04x}"
+                        self._cache[dev_id] = {
+                            "id": dev_id,
+                            "name": name,
+                            "kind": "mouse",
+                            "vid": f"{vid:04X}",
+                            "pid": f"{pid:04X}",
+                            "donglePresent": True,
+                            "connected": True,
+                            "sleeping": False,
+                            "percent": pct,
+                            "charging": (st == 0x03),
+                            "lastUpdated": int(time.time() * 1000),
+                            "extra": {"protocol": "2.4GHz HID"},
+                        }
+                        break
+                    time.sleep(0.02)
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        return dict(self._cache)
+
+
+class _XINPUT_BATTERY_INFORMATION(ctypes.Structure):
+    _fields_ = [("BatteryType", ctypes.c_ubyte), ("BatteryLevel", ctypes.c_ubyte)]
+
+
+class GamepadDriver:
+    """
+    Читает заряд и статус зарядки геймпадов:
+      - Sony DualSense / DualSense Edge (054C:0CE6, 054C:0DF2) и DualShock 4 (054C:05C4, 054C:09CC) по USB/BT
+      - Xbox Wireless / Elite / Series контроллеры (через системный XInput xinput1_4.dll)
+    """
+
+    SONY_VID = 0x054C
+    DUALSENSE_PIDS = {0x0CE6, 0x0DF2}
+    DUALSHOCK_PIDS = {0x05C4, 0x09CC}
+
+    def __init__(self):
+        self._cache = {}
+        try:
+            self._xinput = ctypes.windll.xinput1_4
+        except Exception:
+            self._xinput = None
+
+    def _poll_sony(self):
+        devs = hid.enumerate(self.SONY_VID, 0)
+        seen = set()
+        for d in devs:
+            pid = int(d.get("product_id") or 0)
+            if pid not in self.DUALSENSE_PIDS and pid not in self.DUALSHOCK_PIDS:
+                continue
+            if pid in seen:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                r = h.read(78)
+                if not r:
+                    continue
+                seen.add(pid)
+                is_ds = pid in self.DUALSENSE_PIDS
+                if is_ds:
+                    # USB (report 0x01, len 64): byte 53; BT (report 0x31, len 78): byte 54
+                    b = r[54] if (r[0] == 0x31 and len(r) > 54) else (r[53] if len(r) > 53 else 0)
+                    lvl = b & 0x0F
+                    chg_state = (b >> 4) & 0x0F
+                    pct = min(100, (lvl + 1) * 10) if lvl <= 9 else 100
+                    charging = chg_state in (1, 2)
+                    name = "Sony DualSense Edge" if pid == 0x0DF2 else "Sony DualSense"
+                else:
+                    # DualShock 4: USB byte 30, BT byte 32
+                    b = r[32] if (r[0] == 0x11 and len(r) > 32) else (r[30] if len(r) > 30 else 0)
+                    lvl = b & 0x0F
+                    cable = bool(b & 0x10)
+                    pct = min(100, (lvl * 10) if cable else ((lvl + 1) * 10))
+                    charging = cable and pct < 100
+                    name = "Sony DualShock 4"
+
+                dev_id = f"sony_{pid:04x}"
+                self._cache[dev_id] = {
+                    "id": dev_id,
+                    "name": name,
+                    "kind": "gamepad",
+                    "vid": f"{self.SONY_VID:04X}",
+                    "pid": f"{pid:04X}",
+                    "donglePresent": True,
+                    "connected": True,
+                    "sleeping": False,
+                    "percent": pct,
+                    "charging": charging,
+                    "lastUpdated": int(time.time() * 1000),
+                    "extra": {"protocol": "PlayStation HID"},
+                }
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+    def _poll_xbox(self):
+        if not self._xinput:
+            return
+        # XINPUT_DEVTYPE_GAMEPAD = 0x01; BATTERY_TYPE_DISCONNECTED = 0x00, WIRED = 0x01
+        level_map = {0: 10, 1: 30, 2: 65, 3: 95}
+        for idx in range(4):
+            info = _XINPUT_BATTERY_INFORMATION()
+            try:
+                res = self._xinput.XInputGetBatteryInformation(idx, 0x01, ctypes.byref(info))
+            except Exception:
+                continue
+            if res != 0 or info.BatteryType == 0x00:
+                continue
+            if info.BatteryType == 0x01:
+                pct, charging = 100, True
+            else:
+                pct, charging = level_map.get(int(info.BatteryLevel), 65), False
+            dev_id = f"xbox_pad_{idx}"
+            self._cache[dev_id] = {
+                "id": dev_id,
+                "name": "Xbox Wireless Controller" if idx == 0 else f"Xbox Controller #{idx + 1}",
+                "kind": "gamepad",
+                "vid": "045E",
+                "pid": "0B12",
+                "donglePresent": True,
+                "connected": True,
+                "sleeping": False,
+                "percent": pct,
+                "charging": charging,
+                "lastUpdated": int(time.time() * 1000),
+                "extra": {"protocol": "Xbox XInput"},
+            }
+
+    def poll(self) -> dict:
+        self._poll_sony()
+        self._poll_xbox()
+        return dict(self._cache)

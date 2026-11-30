@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('deviceHub', {
 
   requestAppSettings: () => ipcRenderer.send('app:get-settings'),
   setAppSettings: (patch) => ipcRenderer.send('app:set-settings', patch),
+  copyDiagnostics: () => ipcRenderer.send('daemon:command', { action: 'get_diagnostics' }),
 
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   hideToTray: () => ipcRenderer.send('window:hide'),

@@ -47,6 +47,7 @@ BRAND_BY_VID = {
     0x36A7: "Lamzu",
     0x3537: "Ninjutso",
     0x258A: "AULA",
+    0x25A7: "Darmoshark",
     0x24AE: "Rapoo",
     0x0B05: "ASUS ROG",
     0x2EA8: "Glorious",
@@ -56,7 +57,55 @@ BRAND_BY_VID = {
     0x1189: "WLmouse",
     0x054C: "Sony",
     0x045E: "Microsoft",
+    0x057E: "Nintendo",
+    0x2DC8: "8BitDo",
     0x05AC: "Apple",
+    0x3367: "Endgame Gear",
+    0x1395: "Sennheiser / EPOS",
+    0x0ECB: "JBL",
+    0x09DA: "Bloody",
+    0x2717: "Xiaomi",
+    0x2972: "FiiO",
+    0x19F7: "Rode",
+    0x0FD9: "Elgato",
+    0x2B54: "Akko",
+    0x31E3: "Wooting",
+    0x195D: "Irocks",
+}
+
+# База точных моделей (VID, PID) -> (id, красивое название, тип, бренд)
+KNOWN_MODELS_BY_VIDPID = {
+    (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset", "MCHOSE"),
+    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse", "Attack Shark"),
+    (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard", "AJAZZ"),
+    # Sony DualSense / DualShock
+    (0x054C, 0x0CE6): ("sony_dualsense", "Sony DualSense", "gamepad", "Sony"),
+    (0x054C, 0x0DF2): ("sony_dualsense_edge", "Sony DualSense Edge", "gamepad", "Sony"),
+    (0x054C, 0x09CC): ("sony_dualshock4", "Sony DualShock 4", "gamepad", "Sony"),
+    (0x054C, 0x05C4): ("sony_dualshock4_v1", "Sony DualShock 4", "gamepad", "Sony"),
+    # Microsoft Xbox
+    (0x045E, 0x0B12): ("xbox_series", "Xbox Wireless Controller", "gamepad", "Microsoft"),
+    (0x045E, 0x0B13): ("xbox_series_ble", "Xbox Wireless Controller", "gamepad", "Microsoft"),
+    (0x045E, 0x02EA): ("xbox_one_s", "Xbox One Controller", "gamepad", "Microsoft"),
+    (0x045E, 0x0B00): ("xbox_elite_2", "Xbox Elite Series 2", "gamepad", "Microsoft"),
+    (0x045E, 0x02FE): ("xbox_wireless_adapter", "Xbox Wireless Adapter", "gamepad", "Microsoft"),
+    # Популярные модели Wooting / Razer / SteelSeries / HyperX / Logitech / VXE
+    (0x31E3, 0x1210): ("wooting_60he", "Wooting 60HE", "keyboard", "Wooting"),
+    (0x31E3, 0x1220): ("wooting_60he_plus", "Wooting 60HE+", "keyboard", "Wooting"),
+    (0x31E3, 0x1310): ("wooting_80he", "Wooting 80HE", "keyboard", "Wooting"),
+    (0x046D, 0xC094): ("logitech_gpx", "Logitech G Pro X Superlight", "mouse", "Logitech"),
+    (0x046D, 0xC09B): ("logitech_gpx2", "Logitech G Pro X Superlight 2", "mouse", "Logitech"),
+    (0x046D, 0xC547): ("logitech_lightspeed", "Logitech Lightspeed", "mouse", "Logitech"),
+    (0x1532, 0x00B7): ("razer_dav3_pro", "Razer DeathAdder V3 Pro", "mouse", "Razer"),
+    (0x1532, 0x00A6): ("razer_viper_v2_pro", "Razer Viper V2 Pro", "mouse", "Razer"),
+    (0x1532, 0x00C1): ("razer_viper_v3_pro", "Razer Viper V3 Pro", "mouse", "Razer"),
+    (0x1532, 0x0555): ("razer_blackshark_v2_pro", "Razer BlackShark V2 Pro", "headset", "Razer"),
+    (0x1038, 0x12AD): ("steelseries_arctis_7", "SteelSeries Arctis 7", "headset", "SteelSeries"),
+    (0x1038, 0x12E0): ("steelseries_nova_7", "SteelSeries Arctis Nova 7", "headset", "SteelSeries"),
+    (0x0951, 0x1718): ("hyperx_cloud_2_wl", "HyperX Cloud II Wireless", "headset", "HyperX"),
+    (0x03F0, 0x098D): ("hyperx_cloud_alpha_wl", "HyperX Cloud Alpha Wireless", "headset", "HyperX"),
+    (0x03F0, 0x0D93): ("hyperx_cloud_3_wl", "HyperX Cloud III Wireless", "headset", "HyperX"),
+    (0x3554, 0xF58E): ("vxe_r1_pro", "VXE R1 Pro", "mouse", "VGN / VXE"),
 }
 
 KNOWN_BATTERY_DRIVERS = {
@@ -71,21 +120,28 @@ BUILTIN_ASSETS_BY_VIDPID = {
     ("0C45", "FEFC"): "./assets/ajazz_ak820_max.png",
 }
 
+BATTERY_SUPPORTED_VIDS = {0x046D, 0x1532, 0x1038, 0x0951, 0x03F0, 0x054C, 0x045E, 0x3554, 0x373B, 0x25A7}
+
 
 def _guess_kind(usages: set, name: str) -> str:
     low = (name or "").lower()
-    if any(w in low for w in ("headset", "headphone", "audio", "airpods", "buds", "ear", "hyperx", "cloud", "g435", "g733", "barracuda", "v9")):
-        if not any(w in low for w in ("mouse", "keyboard", "ak820", "x3", "superlight")):
+    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con")):
+        return "gamepad"
+    if any(w in low for w in ("headset", "headphone", "audio", "airpods", "buds", "ear", "hyperx", "cloud", "g435", "g733", "barracuda", "arctis", "nova", "blackshark", "v9")):
+        if not any(w in low for w in ("mouse", "keyboard", "ak820", "x3", "superlight", "viper")):
             return "headset"
-    if any(w in low for w in ("mouse", "shark", "superlight", "viper", "deathadder", "g pro", "lamzu", "pulsar", "x3", "g305", "g502")):
+    if any(w in low for w in ("mouse", "shark", "superlight", "viper", "deathadder", "g pro", "lamzu", "pulsar", "x3", "g305", "g502", "aerox", "vxe", "darmoshark", "zaopin")):
         return "mouse"
-    if any(w in low for w in ("keyboard", "ajazz", "ak820", "aula", "wooting", "keychron", "rk", "ducky", "g915", "g715")):
+    if any(w in low for w in ("keyboard", "ajazz", "ak820", "aula", "wooting", "keychron", "rk", "ducky", "g915", "g715", "akko", "nuphy", "drunkdeer")):
         return "keyboard"
 
+    has_gamepad = any(up == 0x0001 and u in (0x0004, 0x0005) for up, u in usages)
     has_mouse = (0x0001, 0x0002) in usages
     has_kbd = (0x0001, 0x0006) in usages
     has_phone = any(up == 0x000B or up == 0xFF90 for up, _ in usages)
 
+    if has_gamepad and not has_mouse and not has_kbd:
+        return "gamepad"
     if has_phone and not has_mouse and not has_kbd:
         return "headset"
     if has_mouse and not has_kbd:
@@ -104,7 +160,7 @@ def _detect_brand(vid: int, manufacturer: str, product: str) -> str:
             if brand.lower().split()[0] in low:
                 return brand
     clean_mfg = (manufacturer or "").strip()
-    if clean_mfg and clean_mfg.lower() not in ("microsoft", "standard system devices", "(standard keyboards)"):
+    if clean_mfg and clean_mfg.lower() not in ("microsoft", "standard system devices", "(standard keyboards)", "bluetooth"):
         return clean_mfg
     return ""
 
@@ -113,7 +169,6 @@ def _build_nice_name(vid: int, pid: int, brand: str, product: str) -> str:
     prod = (product or "").strip()
     if prod:
         low = prod.lower()
-        # Если производитель зашил безликое имя приёмника, дописываем бренд впереди
         if brand and brand.lower().split()[0] not in low:
             return f"{brand} {prod}"
         return prod
@@ -122,7 +177,7 @@ def _build_nice_name(vid: int, pid: int, brand: str, product: str) -> str:
     return f"USB Device ({vid:04X}:{pid:04X})"
 
 
-def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = None) -> list:
+def scan_connected_hid_devices(native_extra_items: list = None, bt_items: list = None) -> list:
     grouped = {}
     for d in hid.enumerate():
         vid = int(d.get("vendor_id") or 0)
@@ -145,7 +200,11 @@ def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = Non
                 grouped[key]["manufacturer"] = d["manufacturer_string"].strip()
         grouped[key]["usages"].add((int(d.get("usage_page") or 0), int(d.get("usage") or 0)))
 
-    logi_by_pid = {it.get("pid"): it for it in (logitech_items or []) if it.get("pid")}
+    extra_by_vp = {
+        ((it.get("vid") or "").upper(), (it.get("pid") or "").upper()): it
+        for it in (native_extra_items or [])
+        if it.get("vid") and it.get("pid")
+    }
 
     items = []
     seen_ids = set()
@@ -157,24 +216,25 @@ def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = Non
         pid_hex = f"{pid:04X}"
         vid_hex = f"{vid:04X}"
         brand = _detect_brand(vid, info["manufacturer"], info["product"])
+        live_match = extra_by_vp.get((vid_hex, pid_hex))
 
-        if (vid, pid) in KNOWN_BATTERY_DRIVERS:
-            driver_id, nice_name, kind = KNOWN_BATTERY_DRIVERS[(vid, pid)]
-            battery_supported = True
-        elif vid == 0x046D and pid_hex in logi_by_pid:
-            l_dev = logi_by_pid[pid_hex]
-            driver_id = l_dev["id"]
-            nice_name = l_dev["name"]
-            kind = l_dev["kind"]
-            brand = "Logitech"
+        if (vid, pid) in KNOWN_MODELS_BY_VIDPID:
+            driver_id, nice_name, kind, known_brand = KNOWN_MODELS_BY_VIDPID[(vid, pid)]
+            brand = known_brand or brand
+            battery_supported = (vid, pid) in KNOWN_BATTERY_DRIVERS or (vid in BATTERY_SUPPORTED_VIDS) or bool(live_match)
+            if live_match and live_match.get("name"):
+                nice_name = live_match["name"]
+        elif live_match:
+            driver_id = live_match["id"]
+            nice_name = live_match["name"]
+            kind = live_match["kind"]
             battery_supported = True
         else:
             driver_id = f"custom_{vid:04x}_{pid:04x}"
             nice_name = _build_nice_name(vid, pid, brand, info["product"])
             kind = _guess_kind(info["usages"], nice_name)
-            battery_supported = False
+            battery_supported = vid in BATTERY_SUPPORTED_VIDS
 
-        # Для обычного USB-устройства требуем хотя бы наличие класса мыши, клавиатуры или гарнитуры
         has_peripheral_usage = any(
             (up == 0x0001 and u in (0x0002, 0x0004, 0x0005, 0x0006))
             or up in (0x000B, 0x000C, 0xFF90, 0xFF80, 0xFF00)
@@ -196,7 +256,7 @@ def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = Non
             "transport": "2.4GHz / USB",
         })
 
-    # Добавляем подключённые Bluetooth-устройства с батареей
+    # Добавляем подключённые Bluetooth-устройства (с зарядом и без)
     for bt in (bt_items or []):
         if bt["id"] in seen_ids:
             continue
@@ -209,12 +269,44 @@ def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = Non
             "brand": _detect_brand(0, bt["name"], bt["name"]),
             "manufacturer": "Bluetooth",
             "kind": bt.get("kind", "headset"),
-            "batterySupported": True,
+            "batterySupported": bt.get("percent") is not None,
             "transport": "Bluetooth",
         })
 
     items.sort(key=lambda x: (not x["batterySupported"], x["name"].lower()))
     return items
+
+
+def collect_hid_diagnostics(bt_items: list = None) -> str:
+    """Собирает краткую обезличенную диагностику подключённых USB/BT устройств для добавления поддержки новых моделей."""
+    lines = ["=== DeviceHub HID Diagnostics ==="]
+    seen = {}
+    for d in hid.enumerate():
+        vid = int(d.get("vendor_id") or 0)
+        pid = int(d.get("product_id") or 0)
+        if vid == 0 or vid in IGNORED_VIDS:
+            continue
+        key = (vid, pid)
+        if key not in seen:
+            seen[key] = {
+                "prod": (d.get("product_string") or "").strip(),
+                "mfg": (d.get("manufacturer_string") or "").strip(),
+                "ifs": [],
+            }
+        seen[key]["ifs"].append(
+            f"IF={d.get('interface_number')} UP=0x{int(d.get('usage_page') or 0):04X} U=0x{int(d.get('usage') or 0):04X}"
+        )
+
+    for (vid, pid), info in sorted(seen.items()):
+        brand = _detect_brand(vid, info["mfg"], info["prod"])
+        lines.append(f"USB {vid:04X}:{pid:04X} | brand={brand or '-'} | name={info['prod'] or '-'} | {', '.join(sorted(set(info['ifs'])))}")
+
+    if bt_items:
+        lines.append("--- Bluetooth ---")
+        for b in bt_items:
+            lines.append(f"BT {b.get('name')} | kind={b.get('kind')} | pct={b.get('percent')}")
+
+    return "\n".join(lines)
 
 
 def _cutout_and_center_pil(img, out_dir: str, auto_cutout: bool = True) -> str:
@@ -229,7 +321,6 @@ def _cutout_and_center_pil(img, out_dir: str, auto_cutout: bool = True) -> str:
     if auto_cutout and not has_alpha:
         used_rembg = False
         try:
-            # Используем нейросетевую вырезку, если rembg установлен локально
             from rembg import remove
             img = remove(img.convert("RGB"), post_process_mask=True).convert("RGBA")
             used_rembg = True
@@ -237,7 +328,6 @@ def _cutout_and_center_pil(img, out_dir: str, auto_cutout: bool = True) -> str:
             used_rembg = False
 
         if not used_rembg:
-            # Лёгкая автономная вырезка однотонного студийного фона от краёв изображения
             rgb = arr[:, :, :3].astype(np.float32)
             h, w, _ = rgb.shape
             corners = np.concatenate([
@@ -298,11 +388,7 @@ def save_custom_device_image(data_url: str, out_dir: str, auto_cutout: bool = Tr
 
 
 def auto_fetch_device_image(name: str, kind: str, vid: str, pid: str, out_dir: str):
-    """
-    Автоматически подбирает фото устройства по VID:PID или названию модели:
-      1. Если это одно из встроенных устройств — возвращает готовый локальный PNG мгновенно.
-      2. Иначе ищет студийное фото с прозрачным фоном в сети, вырезает фон и сохраняет 560x560 PNG.
-    """
+    """Автоматически подбирает фото устройства по VID:PID или названию модели."""
     vp = ((vid or "").upper(), (pid or "").upper())
     if vp in BUILTIN_ASSETS_BY_VIDPID:
         return BUILTIN_ASSETS_BY_VIDPID[vp]
@@ -312,7 +398,12 @@ def auto_fetch_device_image(name: str, kind: str, vid: str, pid: str, out_dir: s
     if len(clean_name) < 3:
         return None
 
-    kind_word = {"headset": "headset", "keyboard": "keyboard", "mouse": "mouse"}.get(kind, "gaming peripheral")
+    kind_word = {
+        "headset": "headset",
+        "keyboard": "keyboard",
+        "mouse": "mouse",
+        "gamepad": "controller",
+    }.get(kind, "gaming peripheral")
     queries = [
         (f"{clean_name} {kind_word} png", "+filterui:imagesize-medium+filterui:photo-transparent"),
         (f"{clean_name} {kind_word} product white background", "+filterui:imagesize-medium"),

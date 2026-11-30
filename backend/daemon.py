@@ -27,6 +27,11 @@ from hid_devices import (
     AjazzAk820MaxDriver,
     LogitechHidppDriver,
     BluetoothBatteryScanner,
+    RazerHidDriver,
+    SteelSeriesHidDriver,
+    HyperXHidDriver,
+    Compx24GDriver,
+    GamepadDriver,
 )
 from audio_control import SystemControl
 from input_engine import InputEngine
@@ -34,6 +39,7 @@ from device_scanner import (
     scan_connected_hid_devices,
     save_custom_device_image,
     auto_fetch_device_image,
+    collect_hid_diagnostics,
     BUILTIN_ASSETS_BY_VIDPID,
 )
 from tray_icons import render_tray_sticker_data_url
@@ -86,9 +92,14 @@ class DeviceHubDaemon:
         self.shark = AttackSharkX3Driver(on_update=self._emit_state)
         self.ajazz = AjazzAk820MaxDriver()
         self.logitech = LogitechHidppDriver()
+        self.razer = RazerHidDriver()
+        self.steelseries = SteelSeriesHidDriver()
+        self.hyperx = HyperXHidDriver()
+        self.compx = Compx24GDriver()
+        self.gamepad = GamepadDriver()
         self.bt = BluetoothBatteryScanner()
 
-        self._logitech_states = {}
+        self._extra_states = {}
         self._bt_states = []
         self._discovered_devices = []
         self._seen_plugged_ids = None
@@ -216,14 +227,14 @@ class DeviceHubDaemon:
                 self._alerted_low.discard(dev_id)
 
     def _build_device_list(self) -> list:
-        """Объединяет пользовательский список устройств с живыми данными HID / Logitech / Bluetooth драйверов."""
+        """Объединяет пользовательский список устройств с живыми данными HID / Logitech / Razer / BT / Gamepad драйверов."""
         native_map = {
             "mchose_v9_pro": self.mchose.state.to_dict(),
             "attack_shark_x3": self.shark.get_state().to_dict(),
             "ajazz_ak820_max": self.ajazz.state.to_dict(),
         }
-        for l_id, l_state in self._logitech_states.items():
-            native_map[l_id] = l_state
+        for e_id, e_state in self._extra_states.items():
+            native_map[e_id] = e_state
 
         bt_by_id = {b["id"]: b for b in self._bt_states}
         bt_by_name = {b["name"].lower(): b for b in self._bt_states}
@@ -295,7 +306,7 @@ class DeviceHubDaemon:
 
     def _refresh_discovered(self):
         scanned = scan_connected_hid_devices(
-            logitech_items=list(self._logitech_states.values()),
+            native_extra_items=list(self._extra_states.values()),
             bt_items=self._bt_states,
         )
         self._discovered_devices = scanned
@@ -341,6 +352,17 @@ class DeviceHubDaemon:
             payload["audio"] = self.sys_ctrl.get_audio_state()
         self._send(payload)
 
+    def _poll_extra_drivers(self):
+        merged = {}
+        for drv in (self.logitech, self.razer, self.steelseries, self.hyperx, self.compx, self.gamepad):
+            try:
+                res = drv.poll()
+                if isinstance(res, dict):
+                    merged.update(res)
+            except Exception:
+                pass
+        self._extra_states = merged
+
     def _poll_loop(self):
         while not self._stop.is_set():
             user_devs = self.config.get("userDevices", [])
@@ -358,10 +380,7 @@ class DeviceHubDaemon:
                 except Exception:
                     pass
 
-            try:
-                self._logitech_states = self.logitech.poll()
-            except Exception:
-                pass
+            self._poll_extra_drivers()
             try:
                 self._bt_states = self.bt.poll()
             except Exception:
@@ -401,7 +420,7 @@ class DeviceHubDaemon:
             if not self._discovered_devices:
                 try:
                     self._discovered_devices = scan_connected_hid_devices(
-                        logitech_items=list(self._logitech_states.values()),
+                        native_extra_items=list(self._extra_states.values()),
                         bt_items=self._bt_states,
                     )
                 except Exception:
@@ -409,17 +428,24 @@ class DeviceHubDaemon:
             self._emit_state(include_audio=True)
 
         elif action == "scan_devices":
+            self._poll_extra_drivers()
             try:
-                self._logitech_states = self.logitech.poll()
                 self._bt_states = self.bt.poll()
             except Exception:
                 pass
             scanned = scan_connected_hid_devices(
-                logitech_items=list(self._logitech_states.values()),
+                native_extra_items=list(self._extra_states.values()),
                 bt_items=self._bt_states,
             )
             self._discovered_devices = scanned
             self._send({"type": "scan_result", "devices": scanned})
+
+        elif action == "get_diagnostics":
+            try:
+                text = collect_hid_diagnostics(bt_items=self._bt_states)
+            except Exception as e:
+                text = f"Error: {e}"
+            self._send({"type": "diagnostics", "text": text})
 
         elif action == "add_device":
             dev = cmd.get("device") or {}

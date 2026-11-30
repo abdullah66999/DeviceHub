@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Plus, Upload, Headphones, Mouse, Keyboard, Check, RefreshCw, ArrowLeft, Radio } from 'lucide-react';
+import { X, Plus, Upload, Headphones, Mouse, Keyboard, Gamepad2, Check, RefreshCw, ArrowLeft, Radio } from 'lucide-react';
 
 const KIND_OPTIONS = [
   { id: 'mouse', label: 'Мышь', icon: Mouse, defaultImage: './assets/attack_shark_x3.png' },
   { id: 'keyboard', label: 'Клавиатура', icon: Keyboard, defaultImage: './assets/ajazz_ak820_max.png' },
   { id: 'headset', label: 'Наушники', icon: Headphones, defaultImage: './assets/mchose_v9_pro.png' },
+  { id: 'gamepad', label: 'Геймпад', icon: Gamepad2, defaultImage: './assets/attack_shark_x3.png' },
 ];
 
 const KNOWN_PREVIEWS = {
@@ -263,7 +264,7 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
           </div>
         ) : (
           <form onSubmit={handleManualSubmit} className="flex flex-col gap-4">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {KIND_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = kind === opt.id;

@@ -57,6 +57,19 @@ def _draw_keyboard(d: ImageDraw.ImageDraw, color):
     d.rounded_rectangle([176, 62, 204, 82], radius=4, fill=cut)
 
 
+def _draw_gamepad(d: ImageDraw.ImageDraw, color):
+    # Компактный геймпад в верхней зоне (y=12..108)
+    d.rounded_rectangle([38, 16, 218, 92], radius=36, fill=color)
+    d.pieslice([36, 42, 108, 114], start=0, end=180, fill=color)
+    d.pieslice([148, 42, 220, 114], start=0, end=180, fill=color)
+    cut = (0, 0, 0, 0)
+    # Крестовина слева и кнопки справа
+    d.rectangle([74, 42, 90, 68], fill=cut)
+    d.rectangle([69, 47, 95, 63], fill=cut)
+    d.ellipse([162, 42, 176, 56], fill=cut)
+    d.ellipse([178, 52, 192, 66], fill=cut)
+
+
 def render_tray_sticker_png(kind: str, percent, charging: bool = False, connected: bool = True) -> bytes:
     pct_val = int(percent) if percent is not None else None
     key = ("v3", kind, pct_val, bool(charging), bool(connected))
@@ -75,6 +88,8 @@ def render_tray_sticker_png(kind: str, percent, charging: bool = False, connecte
         _draw_headset(d, silhouette_color)
     elif kind == "keyboard":
         _draw_keyboard(d, silhouette_color)
+    elif kind == "gamepad":
+        _draw_gamepad(d, silhouette_color)
     else:
         _draw_mouse(d, silhouette_color)
 

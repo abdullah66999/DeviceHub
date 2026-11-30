@@ -141,6 +141,14 @@ export function SettingsModal({
             ))}
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => window.deviceHub?.copyDiagnostics?.()}
+          className="w-full py-2.5 px-4 rounded-2xl liquid-pill hover:bg-[var(--glass-hover)] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] ios-spring cursor-pointer"
+        >
+          Скопировать HID-диагностику
+        </button>
       </div>
     </div>
   );
