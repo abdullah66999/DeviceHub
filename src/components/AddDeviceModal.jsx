@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Plus, Upload, Headphones, Mouse, Keyboard, Check, RefreshCw, ArrowLeft, Radio, ImagePlus } from 'lucide-react';
+import { X, Plus, Upload, Headphones, Mouse, Keyboard, Check, RefreshCw, ArrowLeft, Radio } from 'lucide-react';
 
 const KIND_OPTIONS = [
   { id: 'mouse', label: 'Мышь', icon: Mouse, defaultImage: './assets/attack_shark_x3.png' },
@@ -162,24 +162,14 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between px-1">
               <span className="text-[12.5px] text-[var(--text-secondary)]">USB · 2.4 ГГц · Bluetooth</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onScan}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--glass-subtle)] hover:bg-[var(--glass-hover)] text-[12px] font-medium text-[#007AFF] ios-spring cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                  Обновить
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenManual}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12px] font-medium text-[var(--text-primary)] ios-spring cursor-pointer"
-                >
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  Вручную
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onScan}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--glass-subtle)] hover:bg-[var(--glass-hover)] text-[12px] font-medium text-[#007AFF] ios-spring cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                Обновить
+              </button>
             </div>
 
             {scannedDevices.length === 0 ? (
@@ -199,16 +189,9 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
                   <button
                     type="button"
                     onClick={onScan}
-                    className="px-4 py-2 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12.5px] font-semibold ios-spring cursor-pointer"
-                  >
-                    Проверить снова
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenManual}
                     className="px-4 py-2 rounded-full bg-[var(--text-primary)] text-[var(--bg-base)] text-[12.5px] font-semibold ios-spring cursor-pointer"
                   >
-                    Добавить вручную
+                    Проверить снова
                   </button>
                 </div>
               </div>
