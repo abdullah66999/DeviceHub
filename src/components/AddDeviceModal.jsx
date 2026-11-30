@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Search, Plus, Upload, Headphones, Mouse, Keyboard, Check, RefreshCw } from 'lucide-react';
+import { X, Plus, Upload, Headphones, Mouse, Keyboard, Check, RefreshCw, ArrowLeft, Radio, ImagePlus } from 'lucide-react';
 
 const KIND_OPTIONS = [
   { id: 'mouse', label: 'Мышь', icon: Mouse, defaultImage: './assets/attack_shark_x3.png' },
@@ -7,8 +7,14 @@ const KIND_OPTIONS = [
   { id: 'headset', label: 'Наушники', icon: Headphones, defaultImage: './assets/mchose_v9_pro.png' },
 ];
 
+const KNOWN_PREVIEWS = {
+  mchose_v9_pro: './assets/mchose_v9_pro.png',
+  attack_shark_x3: './assets/attack_shark_x3.png',
+  ajazz_ak820_max: './assets/ajazz_ak820_max.png',
+};
+
 export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices, scanning, onScan, onAddDevice }) {
-  const [tab, setTab] = useState('scan');
+  const [mode, setMode] = useState('list'); // 'list' | 'manual'
   const [kind, setKind] = useState('mouse');
   const [name, setName] = useState('');
   const [vid, setVid] = useState('');
@@ -17,12 +23,17 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
   const fileRef = useRef(null);
 
   useEffect(() => {
-    if (open) onScan();
+    if (open) {
+      setMode('list');
+      onScan();
+    }
   }, [open, onScan]);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
@@ -40,7 +51,10 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
   };
 
   const handleQuickAddScanned = (item) => {
-    const defaultImg = KIND_OPTIONS.find((k) => k.id === item.kind)?.defaultImage || './assets/attack_shark_x3.png';
+    const defaultImg =
+      KNOWN_PREVIEWS[item.id] ||
+      KIND_OPTIONS.find((k) => k.id === item.kind)?.defaultImage ||
+      './assets/attack_shark_x3.png';
     onAddDevice({
       id: item.id,
       name: item.name,
@@ -61,7 +75,16 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
     setVid(item.vid);
     setPid(item.pid);
     setCustomImageData(null);
-    setTab('manual');
+    setMode('manual');
+  };
+
+  const handleOpenManual = () => {
+    setKind('mouse');
+    setName('');
+    setVid('');
+    setPid('');
+    setCustomImageData(null);
+    setMode('manual');
   };
 
   const handleManualSubmit = (e) => {
@@ -69,9 +92,10 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
     const trimmed = name.trim();
     if (!trimmed) return;
 
-    const cleanId = vid && pid
-      ? `custom_${vid.toLowerCase()}_${pid.toLowerCase()}_${Date.now().toString(36)}`
-      : `custom_${kind}_${Date.now().toString(36)}`;
+    const cleanId =
+      vid && pid
+        ? `custom_${vid.toLowerCase()}_${pid.toLowerCase()}_${Date.now().toString(36)}`
+        : `custom_${kind}_${Date.now().toString(36)}`;
     const defaultImg = KIND_OPTIONS.find((k) => k.id === kind)?.defaultImage || './assets/attack_shark_x3.png';
 
     onAddDevice({
@@ -105,11 +129,26 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
       aria-label="Добавить устройство"
     >
       <div
-        className="liquid-glass-strong rounded-[30px] w-full max-w-lg p-6 flex flex-col gap-5 stagger-reveal"
+        className="liquid-glass-strong rounded-[30px] w-full max-w-lg p-6 flex flex-col gap-4 stagger-reveal"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
-          <h2 className="text-[18px] font-bold tracking-tight">Добавить устройство</h2>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            {mode === 'manual' && (
+              <button
+                type="button"
+                onClick={() => setMode('list')}
+                aria-label="Назад"
+                className="w-8 h-8 rounded-full bg-[var(--glass-subtle)] hover:bg-[var(--glass-hover)] flex items-center justify-center ios-spring cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <h2 className="text-[18px] font-bold tracking-tight">
+              {mode === 'list' ? 'Добавить устройство' : 'Своё устройство и фото'}
+            </h2>
+          </div>
+
           <button
             onClick={onClose}
             aria-label="Закрыть"
@@ -119,64 +158,100 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[var(--glass-subtle)]">
-          <button
-            onClick={() => setTab('scan')}
-            className={`py-2 rounded-xl text-[13px] font-medium ios-spring cursor-pointer ${
-              tab === 'scan' ? 'liquid-glass-strong text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            Найдено на ПК
-          </button>
-          <button
-            onClick={() => setTab('manual')}
-            className={`py-2 rounded-xl text-[13px] font-medium ios-spring cursor-pointer ${
-              tab === 'manual' ? 'liquid-glass-strong text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            Своё устройство / фото
-          </button>
-        </div>
-
-        {tab === 'scan' && (
+        {mode === 'list' ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between px-1">
-              <span className="text-[12.5px] text-[var(--text-secondary)]">Подключённые USB / 2.4GHz</span>
-              <button onClick={onScan} className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#007AFF] cursor-pointer">
-                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                Обновить
-              </button>
+              <span className="text-[12.5px] text-[var(--text-secondary)]">USB · 2.4 ГГц · Bluetooth</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onScan}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--glass-subtle)] hover:bg-[var(--glass-hover)] text-[12px] font-medium text-[#007AFF] ios-spring cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                  Обновить
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenManual}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12px] font-medium text-[var(--text-primary)] ios-spring cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  Вручную
+                </button>
+              </div>
             </div>
 
-            <div className="max-h-72 soft-scroll flex flex-col gap-2 pr-1">
-              {scannedDevices.length === 0 ? (
-                <div className="py-10 text-center text-[13px] text-[var(--text-tertiary)] flex flex-col items-center gap-2">
-                  <Search className="w-5 h-5" />
-                  <span>{scanning ? 'Поиск устройств...' : 'Устройства не обнаружены'}</span>
+            {scannedDevices.length === 0 ? (
+              <div className="rounded-[24px] bg-[var(--glass-subtle)] border border-[var(--glass-border-outer)] px-6 py-9 text-center flex flex-col items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl liquid-pill flex items-center justify-center text-[#007AFF]">
+                  <Radio className={`w-6 h-6 ${scanning ? 'animate-pulse' : ''}`} />
                 </div>
-              ) : (
-                scannedDevices.map((item) => {
+                <div className="flex flex-col gap-1 max-w-xs">
+                  <span className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    {scanning ? 'Поиск подключённых устройств…' : 'Устройства не найдены'}
+                  </span>
+                  <span className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                    Подключите донгл 2.4 ГГц, USB-кабель или Bluetooth — девайс сразу появится здесь.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onScan}
+                    className="px-4 py-2 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12.5px] font-semibold ios-spring cursor-pointer"
+                  >
+                    Проверить снова
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenManual}
+                    className="px-4 py-2 rounded-full bg-[var(--text-primary)] text-[var(--bg-base)] text-[12.5px] font-semibold ios-spring cursor-pointer"
+                  >
+                    Добавить вручную
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-80 soft-scroll flex flex-col gap-2 pr-1">
+                {scannedDevices.map((item) => {
                   const alreadyAdded = existingIds.has(item.id);
                   const KindIcon = KIND_OPTIONS.find((k) => k.id === item.kind)?.icon || Mouse;
+                  const knownThumb = KNOWN_PREVIEWS[item.id];
+                  const subParts = [];
+                  if (item.brand) subParts.push(item.brand);
+                  if (item.batterySupported) {
+                    subParts.push(item.transport === 'Bluetooth' ? 'Заряд Bluetooth' : 'Заряд 2.4 ГГц');
+                  } else if (item.transport) {
+                    subParts.push(item.transport);
+                  }
+
                   return (
-                    <div key={`${item.vid}_${item.pid}`} className="rounded-2xl bg-[var(--glass-subtle)] px-4 py-3 flex items-center justify-between gap-3">
+                    <div
+                      key={`${item.vid}_${item.pid}_${item.id}`}
+                      className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-[var(--glass-pill)] flex items-center justify-center shrink-0">
-                          <KindIcon className="w-4.5 h-4.5" />
+                        <div className="w-11 h-11 rounded-xl bg-[var(--glass-pill)] flex items-center justify-center shrink-0 overflow-hidden">
+                          {knownThumb ? (
+                            <img src={knownThumb} alt={item.name} className="w-9 h-9 object-contain" draggable={false} />
+                          ) : (
+                            <KindIcon className="w-5 h-5 text-[var(--text-primary)]" />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <div className="text-[13.5px] font-semibold truncate">{item.name}</div>
-                          <div className="text-[11.5px] text-[var(--text-secondary)] font-mono truncate">
-                            {item.brand ? `${item.brand} · ` : ''}
-                            {item.vid}:{item.pid}
-                            {item.batterySupported ? (item.transport === 'Bluetooth' ? ' · Заряд BT' : ' · Заряд HID') : ''}
+                          <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                            {subParts.join(' · ') || 'USB устройство'}
                           </div>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
+                          type="button"
                           onClick={() => handleCustomizeScanned(item)}
+                          title="Выбрать своё фото"
                           className="px-2.5 py-1.5 rounded-xl bg-[var(--glass-pill)] hover:bg-[var(--glass-hover)] text-[12px] font-medium ios-spring cursor-pointer"
                         >
                           Фото
@@ -188,6 +263,7 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
                           </span>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => handleQuickAddScanned(item)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[var(--text-primary)] text-[var(--bg-base)] text-[12px] font-semibold ios-spring cursor-pointer"
                           >
@@ -198,13 +274,11 @@ export function AddDeviceModal({ open, onClose, existingDevices, scannedDevices,
                       </div>
                     </div>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </div>
-        )}
-
-        {tab === 'manual' && (
+        ) : (
           <form onSubmit={handleManualSubmit} className="flex flex-col gap-4">
             <div className="grid grid-cols-3 gap-2">
               {KIND_OPTIONS.map((opt) => {
