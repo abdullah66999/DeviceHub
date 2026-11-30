@@ -71,6 +71,9 @@ BRAND_BY_VID = {
     0x2B54: "Akko",
     0x31E3: "Wooting",
     0x195D: "Irocks",
+    0x04B4: "Flydigi",
+    0x3669: "Flydigi",
+    0x2F24: "Flydigi",
 }
 
 # База точных моделей (VID, PID) -> (id, красивое название, тип, бренд)
@@ -120,12 +123,12 @@ BUILTIN_ASSETS_BY_VIDPID = {
     ("0C45", "FEFC"): "./assets/ajazz_ak820_max.png",
 }
 
-BATTERY_SUPPORTED_VIDS = {0x046D, 0x1532, 0x1038, 0x0951, 0x03F0, 0x054C, 0x045E, 0x3554, 0x373B, 0x25A7}
+BATTERY_SUPPORTED_VIDS = {0x046D, 0x1532, 0x1038, 0x0951, 0x03F0, 0x054C, 0x045E, 0x3554, 0x373B, 0x25A7, 0x04B4, 0x3669, 0x2F24}
 
 
 def _guess_kind(usages: set, name: str) -> str:
     low = (name or "").lower()
-    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con")):
+    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con", "flydigi", "vader", "direwolf", "apex 3", "apex 4", "dune fox")):
         return "gamepad"
     if any(w in low for w in ("headset", "headphone", "audio", "airpods", "buds", "ear", "hyperx", "cloud", "g435", "g733", "barracuda", "arctis", "nova", "blackshark", "v9")):
         if not any(w in low for w in ("mouse", "keyboard", "ak820", "x3", "superlight", "viper")):

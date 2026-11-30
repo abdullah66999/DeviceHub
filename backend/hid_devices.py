@@ -322,7 +322,7 @@ class AjazzAk820MaxDriver:
 def _infer_kind_from_text(name: str, dev_class: str = "") -> str:
     low = (name or "").lower()
     cls = (dev_class or "").lower()
-    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con")):
+    if any(w in low for w in ("dualsense", "dualshock", "xbox", "gamepad", "controller", "8bitdo", "joy-con", "flydigi", "vader", "direwolf", "apex 3", "apex 4", "dune fox")):
         return "gamepad"
     if any(w in low for w in ("headset", "headphone", "airpods", "buds", "g435", "g733", "pro x", "cloud", "barracuda", "arctis", "nova", "blackshark", "audio", "ear")):
         if "superlight" not in low and "mouse" not in low and "viper" not in low:
@@ -880,6 +880,7 @@ class GamepadDriver:
     SONY_VID = 0x054C
     DUALSENSE_PIDS = {0x0CE6, 0x0DF2}
     DUALSHOCK_PIDS = {0x05C4, 0x09CC}
+    FLYDIGI_VIDS = (0x04B4, 0x3669, 0x2F24)
 
     def __init__(self):
         self._cache = {}
@@ -979,7 +980,67 @@ class GamepadDriver:
                 "extra": {"protocol": "Xbox XInput"},
             }
 
+    def _poll_flydigi(self):
+        devs = [
+            d for vid in self.FLYDIGI_VIDS for d in hid.enumerate(vid, 0)
+            if int(d.get("usage_page") or 0) >= 0xFF00
+        ]
+        seen = set()
+        for d in devs:
+            vid = int(d.get("vendor_id") or 0)
+            pid = int(d.get("product_id") or 0)
+            if (vid, pid) in seen:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+                # Запрос статуса через vendor HID канал Flydigi (Vader / Apex / Direwolf)
+                for req in (bytes([0x00, 0xFE, 0x00] + [0] * 29), bytes([0x5A, 0xA5, 0x01] + [0] * 29)):
+                    try:
+                        h.write(req)
+                        time.sleep(0.05)
+                        r = h.read(64)
+                        if r and len(r) >= 8:
+                            pct = None
+                            for idx in (4, 5, 6, 7):
+                                if idx < len(r) and 1 <= int(r[idx]) <= 100 and r[0] in (0xFE, 0x5A, 0xAA, 0x04):
+                                    pct = int(r[idx])
+                                    break
+                            if pct is not None:
+                                seen.add((vid, pid))
+                                raw_name = (d.get("product_string") or "").strip()
+                                name = raw_name if "flydigi" in raw_name.lower() else (f"Flydigi {raw_name}" if raw_name else "Flydigi Controller")
+                                dev_id = f"flydigi_{vid:04x}_{pid:04x}"
+                                self._cache[dev_id] = {
+                                    "id": dev_id,
+                                    "name": name,
+                                    "kind": "gamepad",
+                                    "vid": f"{vid:04X}",
+                                    "pid": f"{pid:04X}",
+                                    "donglePresent": True,
+                                    "connected": True,
+                                    "sleeping": False,
+                                    "percent": pct,
+                                    "charging": False,
+                                    "lastUpdated": int(time.time() * 1000),
+                                    "extra": {"protocol": "Flydigi HID"},
+                                }
+                                break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
     def poll(self) -> dict:
         self._poll_sony()
         self._poll_xbox()
+        self._poll_flydigi()
         return dict(self._cache)
