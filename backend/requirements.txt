@@ -1,0 +1,6 @@
+hidapi>=0.15.0
+pycaw>=20240210
+comtypes>=1.4.0
+psutil>=6.0.0
+pillow>=10.0.0
+numpy>=1.26.0

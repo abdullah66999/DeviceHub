@@ -1,0 +1,14 @@
+node_modules/
+dist/
+backend-dist/
+build-py/
+release/
+user-assets/
+devicehub-config.json
+devicehub-app.json
+*.lnk
+*.bat
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

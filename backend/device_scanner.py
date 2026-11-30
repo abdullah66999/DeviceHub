@@ -1,0 +1,352 @@
+# -*- coding: utf-8 -*-
+"""
+Умный сканер подключённых USB / 2.4GHz / Bluetooth устройств и авто-подбор фото.
+Тяжёлые библиотеки (PIL, numpy, rembg) импортируются ЛЕНИВО только при обработке фото,
+чтобы фоновый процесс потреблял минимум оперативной памяти.
+"""
+
+import base64
+from collections import deque
+import io
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+import hid
+
+# Системные контроллеры, встроенные тачпады, ИБП и хабы (скрываем из списка периферии)
+IGNORED_VIDS = {
+    0x04F3,  # Elan Touchpad
+    0x048D,  # ITE Motherboard RGB
+    0x8087,  # Intel Bluetooth/Chipset
+    0x13D3,  # IMC Networks
+    0x1D6B,  # Linux/Virtual hub
+    0x06CB,  # Synaptics Touchpad
+    0x27C6,  # Goodix Fingerprint
+    0x05E3,  # Genesys Logic USB Hub
+    0x2109,  # VIA Labs USB Hub
+    0x1A40,  # Terminus USB Hub
+    0x0BDA,  # Realtek Hub/BT
+}
+
+BRAND_BY_VID = {
+    0x046D: "Logitech",
+    0x1532: "Razer",
+    0x1038: "SteelSeries",
+    0x0951: "HyperX",
+    0x03F0: "HyperX",
+    0x1B1C: "Corsair",
+    0x291D: "MCHOSE",
+    0x1D57: "Attack Shark",
+    0x0C45: "AJAZZ",
+    0x3151: "Wooting",
+    0x3434: "Keychron",
+    0x3554: "VGN / VXE",
+    0x373B: "MCHOSE",
+    0x36A7: "Lamzu",
+    0x3537: "Ninjutso",
+    0x258A: "AULA",
+    0x24AE: "Rapoo",
+    0x0B05: "ASUS ROG",
+    0x2EA8: "Glorious",
+    0x320F: "Pulsar",
+    0x1E7D: "ROCCAT",
+    0x2516: "Cooler Master",
+    0x1189: "WLmouse",
+    0x054C: "Sony",
+    0x045E: "Microsoft",
+    0x05AC: "Apple",
+}
+
+KNOWN_BATTERY_DRIVERS = {
+    (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset"),
+    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse"),
+    (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard"),
+}
+
+BUILTIN_ASSETS_BY_VIDPID = {
+    ("291D", "385D"): "./assets/mchose_v9_pro.png",
+    ("1D57", "FA60"): "./assets/attack_shark_x3.png",
+    ("0C45", "FEFC"): "./assets/ajazz_ak820_max.png",
+}
+
+
+def _guess_kind(usages: set, name: str) -> str:
+    low = (name or "").lower()
+    if any(w in low for w in ("headset", "headphone", "audio", "airpods", "buds", "ear", "hyperx", "cloud", "g435", "g733", "barracuda", "v9")):
+        if not any(w in low for w in ("mouse", "keyboard", "ak820", "x3", "superlight")):
+            return "headset"
+    if any(w in low for w in ("mouse", "shark", "superlight", "viper", "deathadder", "g pro", "lamzu", "pulsar", "x3", "g305", "g502")):
+        return "mouse"
+    if any(w in low for w in ("keyboard", "ajazz", "ak820", "aula", "wooting", "keychron", "rk", "ducky", "g915", "g715")):
+        return "keyboard"
+
+    has_mouse = (0x0001, 0x0002) in usages
+    has_kbd = (0x0001, 0x0006) in usages
+    has_phone = any(up == 0x000B or up == 0xFF90 for up, _ in usages)
+
+    if has_phone and not has_mouse and not has_kbd:
+        return "headset"
+    if has_mouse and not has_kbd:
+        return "mouse"
+    if has_kbd and not has_mouse:
+        return "keyboard"
+    return "mouse"
+
+
+def _detect_brand(vid: int, manufacturer: str, product: str) -> str:
+    if vid in BRAND_BY_VID:
+        return BRAND_BY_VID[vid]
+    for src in (manufacturer, product):
+        low = (src or "").lower()
+        for brand in BRAND_BY_VID.values():
+            if brand.lower().split()[0] in low:
+                return brand
+    clean_mfg = (manufacturer or "").strip()
+    if clean_mfg and clean_mfg.lower() not in ("microsoft", "standard system devices", "(standard keyboards)"):
+        return clean_mfg
+    return ""
+
+
+def _build_nice_name(vid: int, pid: int, brand: str, product: str) -> str:
+    prod = (product or "").strip()
+    if prod:
+        low = prod.lower()
+        # Если производитель зашил безликое имя приёмника, дописываем бренд впереди
+        if brand and brand.lower().split()[0] not in low:
+            return f"{brand} {prod}"
+        return prod
+    if brand:
+        return f"{brand} ({vid:04X}:{pid:04X})"
+    return f"USB Device ({vid:04X}:{pid:04X})"
+
+
+def scan_connected_hid_devices(logitech_items: list = None, bt_items: list = None) -> list:
+    grouped = {}
+    for d in hid.enumerate():
+        vid = int(d.get("vendor_id") or 0)
+        pid = int(d.get("product_id") or 0)
+        if vid == 0 or vid in IGNORED_VIDS:
+            continue
+        key = (vid, pid)
+        if key not in grouped:
+            grouped[key] = {
+                "vid": vid,
+                "pid": pid,
+                "product": (d.get("product_string") or "").strip(),
+                "manufacturer": (d.get("manufacturer_string") or "").strip(),
+                "usages": set(),
+            }
+        else:
+            if not grouped[key]["product"] and d.get("product_string"):
+                grouped[key]["product"] = d["product_string"].strip()
+            if not grouped[key]["manufacturer"] and d.get("manufacturer_string"):
+                grouped[key]["manufacturer"] = d["manufacturer_string"].strip()
+        grouped[key]["usages"].add((int(d.get("usage_page") or 0), int(d.get("usage") or 0)))
+
+    logi_by_pid = {it.get("pid"): it for it in (logitech_items or []) if it.get("pid")}
+
+    items = []
+    seen_ids = set()
+    for (vid, pid), info in grouped.items():
+        low_prod = (info["product"] or "").lower()
+        if "hidi2c" in low_prod or "virtual" in low_prod or "aura led" in low_prod:
+            continue
+
+        pid_hex = f"{pid:04X}"
+        vid_hex = f"{vid:04X}"
+        brand = _detect_brand(vid, info["manufacturer"], info["product"])
+
+        if (vid, pid) in KNOWN_BATTERY_DRIVERS:
+            driver_id, nice_name, kind = KNOWN_BATTERY_DRIVERS[(vid, pid)]
+            battery_supported = True
+        elif vid == 0x046D and pid_hex in logi_by_pid:
+            l_dev = logi_by_pid[pid_hex]
+            driver_id = l_dev["id"]
+            nice_name = l_dev["name"]
+            kind = l_dev["kind"]
+            brand = "Logitech"
+            battery_supported = True
+        else:
+            driver_id = f"custom_{vid:04x}_{pid:04x}"
+            nice_name = _build_nice_name(vid, pid, brand, info["product"])
+            kind = _guess_kind(info["usages"], nice_name)
+            battery_supported = False
+
+        # Для обычного USB-устройства требуем хотя бы наличие класса мыши, клавиатуры или гарнитуры
+        has_peripheral_usage = any(
+            (up == 0x0001 and u in (0x0002, 0x0004, 0x0005, 0x0006))
+            or up in (0x000B, 0x000C, 0xFF90, 0xFF80, 0xFF00)
+            for up, u in info["usages"]
+        )
+        if not battery_supported and not has_peripheral_usage:
+            continue
+
+        seen_ids.add(driver_id)
+        items.append({
+            "id": driver_id,
+            "vid": vid_hex,
+            "pid": pid_hex,
+            "name": nice_name,
+            "brand": brand,
+            "manufacturer": info["manufacturer"] or brand,
+            "kind": kind,
+            "batterySupported": battery_supported,
+            "transport": "2.4GHz / USB",
+        })
+
+    # Добавляем подключённые Bluetooth-устройства с батареей
+    for bt in (bt_items or []):
+        if bt["id"] in seen_ids:
+            continue
+        seen_ids.add(bt["id"])
+        items.append({
+            "id": bt["id"],
+            "vid": bt.get("vid", "BTLE"),
+            "pid": bt.get("pid", "0000"),
+            "name": bt["name"],
+            "brand": _detect_brand(0, bt["name"], bt["name"]),
+            "manufacturer": "Bluetooth",
+            "kind": bt.get("kind", "headset"),
+            "batterySupported": True,
+            "transport": "Bluetooth",
+        })
+
+    items.sort(key=lambda x: (not x["batterySupported"], x["name"].lower()))
+    return items
+
+
+def _cutout_and_center_pil(img, out_dir: str, auto_cutout: bool = True) -> str:
+    """Общий хелпер вырезки фона и центрирования картинки в 560x560 прозрачный PNG."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    img = img.convert("RGBA")
+    arr = np.array(img)
+    has_alpha = bool(np.any(arr[:, :, 3] < 240))
+
+    if auto_cutout and not has_alpha:
+        used_rembg = False
+        try:
+            # Используем нейросетевую вырезку, если rembg установлен локально
+            from rembg import remove
+            img = remove(img.convert("RGB"), post_process_mask=True).convert("RGBA")
+            used_rembg = True
+        except Exception:
+            used_rembg = False
+
+        if not used_rembg:
+            # Лёгкая автономная вырезка однотонного студийного фона от краёв изображения
+            rgb = arr[:, :, :3].astype(np.float32)
+            h, w, _ = rgb.shape
+            corners = np.concatenate([
+                rgb[:10, :10].reshape(-1, 3),
+                rgb[:10, -10:].reshape(-1, 3),
+                rgb[-10:, :10].reshape(-1, 3),
+                rgb[-10:, -10:].reshape(-1, 3),
+            ], axis=0)
+            bg_color = np.median(corners, axis=0)
+            is_bg_cand = np.linalg.norm(rgb - bg_color[None, None, :], axis=2) < 28.0
+            visited = np.zeros((h, w), dtype=np.bool_)
+            q = deque()
+            for x in range(w):
+                for y in (0, h - 1):
+                    if is_bg_cand[y, x] and not visited[y, x]:
+                        visited[y, x] = True
+                        q.append((y, x))
+            for y in range(h):
+                for x in (0, w - 1):
+                    if is_bg_cand[y, x] and not visited[y, x]:
+                        visited[y, x] = True
+                        q.append((y, x))
+            while q:
+                cy, cx = q.popleft()
+                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                    if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and is_bg_cand[ny, nx]:
+                        visited[ny, nx] = True
+                        q.append((ny, nx))
+            alpha = Image.fromarray(np.where(visited, 0, 255).astype(np.uint8), mode="L").filter(ImageFilter.GaussianBlur(0.8))
+            arr[:, :, 3] = np.array(alpha)
+            img = Image.fromarray(arr, mode="RGBA")
+
+    bbox = img.getbbox()
+    if bbox:
+        cropped = img.crop(bbox)
+        cw, ch = cropped.size
+        target, pad = 560, 28
+        scale = min((target - pad * 2) / max(cw, 1), (target - pad * 2) / max(ch, 1))
+        nw, nh = max(1, int(cw * scale)), max(1, int(ch * scale))
+        resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (target, target), (0, 0, 0, 0))
+        canvas.paste(resized, ((target - nw) // 2, (target - nh) // 2), resized)
+        img = canvas
+
+    os.makedirs(out_dir, exist_ok=True)
+    fname = f"custom_{int(time.time() * 1000)}.png"
+    img.save(os.path.join(out_dir, fname), "PNG", optimize=True)
+    return f"user-assets/{fname}"
+
+
+def save_custom_device_image(data_url: str, out_dir: str, auto_cutout: bool = True) -> str:
+    """Сохраняет загруженную пользователем картинку и автоматически вырезает фон."""
+    from PIL import Image
+
+    _, b64 = data_url.split(",", 1) if "," in data_url else ("", data_url)
+    img = Image.open(io.BytesIO(base64.b64decode(b64)))
+    return _cutout_and_center_pil(img, out_dir, auto_cutout=auto_cutout)
+
+
+def auto_fetch_device_image(name: str, kind: str, vid: str, pid: str, out_dir: str):
+    """
+    Автоматически подбирает фото устройства по VID:PID или названию модели:
+      1. Если это одно из встроенных устройств — возвращает готовый локальный PNG мгновенно.
+      2. Иначе ищет студийное фото с прозрачным фоном в сети, вырезает фон и сохраняет 560x560 PNG.
+    """
+    vp = ((vid or "").upper(), (pid or "").upper())
+    if vp in BUILTIN_ASSETS_BY_VIDPID:
+        return BUILTIN_ASSETS_BY_VIDPID[vp]
+
+    clean_name = re.sub(r"\([0-9a-fA-F]{4}:[0-9a-fA-F]{4}\)", "", name or "").strip()
+    clean_name = re.sub(r"\b(USB\s*Receiver|Dongle|2\.4G\s*Receiver|Wireless\s*Receiver)\b", "", clean_name, flags=re.I).strip()
+    if len(clean_name) < 3:
+        return None
+
+    kind_word = {"headset": "headset", "keyboard": "keyboard", "mouse": "mouse"}.get(kind, "gaming peripheral")
+    queries = [
+        (f"{clean_name} {kind_word} png", "+filterui:imagesize-medium+filterui:photo-transparent"),
+        (f"{clean_name} {kind_word} product white background", "+filterui:imagesize-medium"),
+    ]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+    from PIL import Image
+
+    for q_text, qft in queries:
+        try:
+            url = f"https://www.bing.com/images/search?q={urllib.parse.quote(q_text)}&qft={urllib.parse.quote(qft)}&form=IRFLTR"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+            murls = re.findall(r"murl&quot;:&quot;(https?://[^&]+?)&quot;", html)
+            for img_url in murls[:5]:
+                try:
+                    ireq = urllib.request.Request(img_url, headers={"User-Agent": headers["User-Agent"]})
+                    with urllib.request.urlopen(ireq, timeout=3.5) as iresp:
+                        ctype = (iresp.headers.get("Content-Type") or "").lower()
+                        if "image" not in ctype and not re.search(r"\.(png|webp|jpg|jpeg)(\?|$)", img_url, re.I):
+                            continue
+                        raw = iresp.read(4 * 1024 * 1024)
+                    img = Image.open(io.BytesIO(raw))
+                    if img.width < 120 or img.height < 120:
+                        continue
+                    rel_path = _cutout_and_center_pil(img, out_dir, auto_cutout=True)
+                    return f"./{rel_path}"
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+    return None

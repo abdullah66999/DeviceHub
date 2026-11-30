@@ -1,0 +1,589 @@
+# -*- coding: utf-8 -*-
+"""
+Модуль опроса беспроводных устройств по протоколам USB HID, Logitech HID++ 2.0 и Windows Bluetooth.
+Поддерживает:
+  1. MCHOSE V9 PRO (наушники, VID 291D / PID 385D)
+  2. Attack Shark X3 (мышь, VID 1D57 / PID FA60)
+  3. AJAZZ AK820MAX (клавиатура, VID 0C45 / PID FEFC)
+  4. Logitech HID++ 2.0 (любые беспроводные мыши, клавиатуры и гарнитуры Logitech VID 046D)
+  5. Системные Bluetooth-устройства Windows (через cfgmgr32 DEVPKEY_Bluetooth_Battery)
+"""
+
+import ctypes
+from ctypes import wintypes
+import hashlib
+import threading
+import time
+import hid
+
+
+class DeviceState:
+    """Хранит актуальное состояние одного устройства (заряд, статус зарядки, связь)."""
+
+    def __init__(self, device_id: str, name: str, kind: str, vid: int, pid: int):
+        self.device_id = device_id
+        self.name = name
+        self.kind = kind
+        self.vid = vid
+        self.pid = pid
+        self.dongle_present = False
+        self.connected = False
+        self.sleeping = False
+        self.percent = None
+        self.charging = False
+        self.last_updated = 0.0
+        self.extra = {}
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.device_id,
+            "name": self.name,
+            "kind": self.kind,
+            "vid": f"{self.vid:04X}",
+            "pid": f"{self.pid:04X}",
+            "donglePresent": self.dongle_present,
+            "connected": self.connected,
+            "sleeping": self.sleeping,
+            "percent": self.percent,
+            "charging": self.charging,
+            "lastUpdated": int(self.last_updated * 1000) if self.last_updated else None,
+            "extra": self.extra,
+        }
+
+
+class MchoseV9ProDriver:
+    """
+    Драйвер опроса батареи наушников MCHOSE V9 PRO (291D:385D).
+    Запрос по HID (Usage Page FF90, 64 байта): 55 65 01 00 ...
+    Ответ: 55 65 LL SS ..., где LL = процент (0..100), SS = статус (0x00 зарядка, 0x02 батарея, 0x1A выкл).
+    """
+
+    VID = 0x291D
+    PID = 0x385D
+
+    def __init__(self):
+        self.state = DeviceState("mchose_v9_pro", "MCHOSE V9 Pro", "headset", self.VID, self.PID)
+
+    def poll(self) -> DeviceState:
+        devs = [d for d in hid.enumerate(self.VID, self.PID) if d["usage_page"] >= 0xFF00]
+        self.state.dongle_present = len(devs) > 0
+        if not devs:
+            self.state.connected = False
+            self.state.sleeping = False
+            return self.state
+
+        # Приоритет — интерфейс FF90, именно его использует M HUB
+        devs.sort(key=lambda d: d["usage_page"] != 0xFF90)
+        req = bytes([0x55, 0x65, 0x01] + [0] * 61)
+
+        for d in devs:
+            # FF22 — feature-only интерфейс, чтение с него даёт ошибку
+            if d["usage_page"] == 0xFF22:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                # Очищаем старые пакеты из буфера
+                while h.read(64):
+                    pass
+                h.write(req)
+                deadline = time.monotonic() + 0.9
+                while time.monotonic() < deadline:
+                    r = h.read(64)
+                    if r and len(r) >= 4 and r[0] == 0x55 and r[1] == 0x65 and r[2] <= 100:
+                        pct = int(r[2])
+                        st = int(r[3])
+                        if st == 0x1A:
+                            # Наушники выключены
+                            self.state.connected = False
+                            self.state.sleeping = True
+                            self.state.charging = False
+                        else:
+                            self.state.connected = True
+                            self.state.sleeping = False
+                            self.state.percent = pct
+                            self.state.charging = (st == 0x00)
+                            self.state.last_updated = time.time()
+                            self.state.extra["statusByte"] = f"0x{st:02X}"
+                        return self.state
+                    time.sleep(0.02)
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+        # Если донгл подключён, но ответа нет — наушники выключены или вне зоны действия
+        self.state.connected = False
+        self.state.sleeping = self.state.percent is not None
+        self.state.charging = False
+        return self.state
+
+
+class AttackSharkX3Driver:
+    """
+    Фоновый листенер для мыши Attack Shark X3 (1D57:FA60).
+    Приёмник сам шлёт пакет статуса раз в ~2 секунды на интерфейс IF=2, Usage Page 000A:
+      03 MM 40 ST NN
+      - MM = код модели (0x10 у ревизии X3/X6/R1 передаёт заряд десятками: 0..10 -> 0..100%)
+      - ST = статус (0x01 батарея, 0x02 от кабеля, 0x03 заряжается)
+      - NN = уровень заряда
+    """
+
+    VID = 0x1D57
+    PID = 0xFA60
+
+    def __init__(self, on_update=None):
+        self.state = DeviceState("attack_shark_x3", "Attack Shark X3", "mouse", self.VID, self.PID)
+        self._on_update = on_update
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, name="AttackSharkListener", daemon=True)
+        self._last_packet_mono = 0.0
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def get_state(self) -> DeviceState:
+        with self._lock:
+            if self._last_packet_mono > 0 and (time.monotonic() - self._last_packet_mono) > 20.0:
+                # Мышь не слала пакеты > 20 секунд (скорее всего, ушла в сон)
+                self.state.connected = False
+                self.state.sleeping = self.state.percent is not None
+                self.state.charging = False
+            return self.state
+
+    def _find_path(self):
+        devs = [
+            d for d in hid.enumerate(self.VID, self.PID)
+            if d["interface_number"] == 2 and d["usage_page"] == 0x000A
+        ]
+        return devs[0]["path"] if devs else None
+
+    def _run(self):
+        while not self._stop.is_set():
+            path = self._find_path()
+            with self._lock:
+                self.state.dongle_present = path is not None
+                if not path:
+                    self.state.connected = False
+                    self.state.sleeping = False
+
+            if not path:
+                self._stop.wait(2.0)
+                continue
+
+            h = hid.device()
+            try:
+                h.open_path(path)
+                h.set_nonblocking(True)
+                while not self._stop.is_set():
+                    try:
+                        r = h.read(64)
+                    except Exception:
+                        break
+                    if r and len(r) >= 5 and r[0] == 0x03 and r[2] in (0x40, 0x41) and r[4] <= 100:
+                        model = int(r[1])
+                        st = int(r[3])
+                        raw_val = int(r[4])
+                        # Ревизия с маркером модели 0x10 отдаёт заряд десятками (0..10)
+                        pct = min(100, raw_val * 10) if model == 0x10 else raw_val
+                        charging = (st == 0x03)
+                        changed = False
+                        with self._lock:
+                            if (
+                                self.state.percent != pct
+                                or self.state.charging != charging
+                                or not self.state.connected
+                            ):
+                                changed = True
+                            self.state.dongle_present = True
+                            self.state.connected = True
+                            self.state.sleeping = False
+                            self.state.percent = pct
+                            self.state.charging = charging
+                            self.state.last_updated = time.time()
+                            self.state.extra["modelByte"] = f"0x{model:02X}"
+                            self.state.extra["stepPercent"] = 10 if model == 0x10 else 1
+                            self._last_packet_mono = time.monotonic()
+                        if changed and self._on_update:
+                            self._on_update()
+                    time.sleep(0.1)
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+            self._stop.wait(1.5)
+
+
+class AjazzAk820MaxDriver:
+    """
+    Драйвер опроса батареи клавиатуры AJAZZ AK820MAX (Sonix 0C45:FEFC).
+    Использует 3-пакетный протокол чтения информации устройства по интерфейсу IF=2 (Usage Page FF80):
+      Пакет 1: 00 AA 10 18 00 ... -> ответ 55 10 18 00 ..., где [25] = заряд (%), [26] = 1/2 зарядка
+      Пакет 2: 00 AA 10 18 18 ... -> продолжение передачи
+      Пакет 3: 00 AA 10 08 30 00 00 01 ... -> корректное завершение транзакции (флаг last=1)
+    """
+
+    VID = 0x0C45
+    PID = 0xFEFC
+
+    def __init__(self):
+        self.state = DeviceState("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard", self.VID, self.PID)
+
+    @staticmethod
+    def _build_info_packets():
+        packets = []
+        for length, offset, last in [(24, 0, 0), (24, 24, 0), (8, 48, 1)]:
+            buf = bytearray(33)
+            buf[1:5] = [0xAA, 0x10, length, offset]
+            buf[7] = last
+            packets.append(bytes(buf))
+        return packets
+
+    @staticmethod
+    def _ask(h, packet: bytes, timeout_s: float = 0.6):
+        h.write(packet)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            r = h.read(64)
+            if r and len(r) >= 5 and r[0] == 0x55 and r[1] == 0x10:
+                return r
+            time.sleep(0.015)
+        return None
+
+    def poll(self) -> DeviceState:
+        devs = [
+            d for d in hid.enumerate(self.VID, self.PID)
+            if d["interface_number"] == 2 and d["usage_page"] == 0xFF80
+        ]
+        self.state.dongle_present = len(devs) > 0
+        if not devs:
+            self.state.connected = False
+            self.state.sleeping = False
+            return self.state
+
+        h = hid.device()
+        try:
+            h.open_path(devs[0]["path"])
+            h.set_nonblocking(True)
+            while h.read(64):
+                pass
+
+            p1, p2, p3 = self._build_info_packets()
+            # Делаем до 2 попыток — первая может разбудить 2.4 ГГц канал
+            head = self._ask(h, p1, 0.7)
+            if not head:
+                # На случай зависшей предыдущей транзакции мягко закрываем её и повторяем запрос
+                self._ask(h, p3, 0.25)
+                head = self._ask(h, p1, 0.7)
+
+            if head and len(head) > 26:
+                # Обязательно дочитываем 2-ю и 3-ю части, чтобы контроллер закрыл транзакцию
+                self._ask(h, p2, 0.4)
+                self._ask(h, p3, 0.4)
+
+                pct = int(head[25])
+                charge_flag = int(head[26])
+                if 1 <= pct <= 100:
+                    self.state.connected = True
+                    self.state.sleeping = False
+                    self.state.percent = pct
+                    self.state.charging = charge_flag in (1, 2)
+                    self.state.last_updated = time.time()
+                    self.state.extra["chargeFlag"] = charge_flag
+                    return self.state
+
+            # Если клавиатура в глубоком сне — не стираем последний известный процент
+            self.state.connected = False
+            self.state.sleeping = self.state.percent is not None
+            self.state.charging = False
+        except Exception:
+            self.state.connected = False
+            self.state.sleeping = self.state.percent is not None
+        finally:
+            try:
+                h.close()
+            except Exception:
+                pass
+
+        return self.state
+
+
+def _infer_kind_from_text(name: str, dev_class: str = "") -> str:
+    low = (name or "").lower()
+    cls = (dev_class or "").lower()
+    if any(w in low for w in ("headset", "headphone", "airpods", "buds", "g435", "g733", "pro x", "cloud", "barracuda", "audio", "ear")):
+        if "superlight" not in low and "mouse" not in low:
+            return "headset"
+    if any(w in low for w in ("keyboard", "kbd", "g915", "g715", "mx keys", "keychron", "ak820")):
+        return "keyboard"
+    if any(w in low for w in ("mouse", "superlight", "viper", "g305", "g502", "g703", "mx master", "mx anywhere", "deathadder")):
+        return "mouse"
+    if "audio" in cls or "media" in cls:
+        return "headset"
+    if "keyboard" in cls:
+        return "keyboard"
+    return "mouse"
+
+
+class LogitechHidppDriver:
+    """
+    Универсальный драйвер батареи для беспроводных устройств Logitech (VID 046D) по протоколу HID++ 2.0.
+    Поддерживает Lightspeed / Unifying / Bolt ресиверы и прямое подключение:
+      - Определяет реальное название модели через feature 0x0005 (DeviceNameType)
+      - Читает заряд через feature 0x1004 (UnifiedBattery), 0x1000 (BatteryStatus) или 0x1001 (BatteryVoltage)
+    """
+
+    VID = 0x046D
+
+    def __init__(self):
+        self._cache = {}  # key -> DeviceState dict
+
+    @staticmethod
+    def _hidpp_xfer(h, report_id: int, dev_idx: int, feat_idx: int, func_sw: int, params: bytes = b"", timeout_s: float = 0.25):
+        size = 20 if report_id == 0x11 else 7
+        buf = bytearray(size)
+        buf[0] = report_id
+        buf[1] = dev_idx
+        buf[2] = feat_idx
+        buf[3] = func_sw
+        if params:
+            n = min(len(params), size - 4)
+            buf[4:4 + n] = params[:n]
+        try:
+            h.write(bytes(buf))
+        except Exception:
+            return None
+
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            r = h.read(64)
+            if r and len(r) >= 7 and r[0] in (0x10, 0x11) and r[1] == dev_idx:
+                # 0x8F / 0xFF — ошибка HID++ (например, устройство спит или фича не найдена)
+                if r[2] == 0xFF or (r[0] == 0x11 and r[2] == 0x8F):
+                    return None
+                if r[2] == feat_idx and (r[3] & 0xF0) == (func_sw & 0xF0):
+                    return r
+            time.sleep(0.01)
+        return None
+
+    def _get_feature_index(self, h, dev_idx: int, feat_id: int) -> int:
+        sw = 0x0A
+        hi, lo = (feat_id >> 8) & 0xFF, feat_id & 0xFF
+        r = self._hidpp_xfer(h, 0x11, dev_idx, 0x00, sw, bytes([hi, lo, 0x00]), 0.18)
+        if not r:
+            r = self._hidpp_xfer(h, 0x10, dev_idx, 0x00, sw, bytes([hi, lo, 0x00]), 0.18)
+        if r and len(r) >= 5 and r[4] != 0:
+            return int(r[4])
+        return 0
+
+    def _read_device_name(self, h, dev_idx: int, fallback: str) -> str:
+        feat_name = self._get_feature_index(h, dev_idx, 0x0005)
+        if not feat_name:
+            return fallback
+        r_len = self._hidpp_xfer(h, 0x11, dev_idx, feat_name, 0x0A, b"", 0.18)
+        if not r_len or len(r_len) < 5:
+            return fallback
+        total_len = min(48, int(r_len[4]))
+        if total_len <= 0:
+            return fallback
+        chunks = bytearray()
+        offset = 0
+        while offset < total_len:
+            rc = self._hidpp_xfer(h, 0x11, dev_idx, feat_name, 0x1A, bytes([offset]), 0.18)
+            if not rc or len(rc) <= 4:
+                break
+            chunks.extend(rc[4:])
+            offset += max(1, len(rc) - 4)
+        name = chunks[:total_len].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+        if not name:
+            return fallback
+        return name if name.lower().startswith("logitech") else f"Logitech {name}"
+
+    def _read_battery(self, h, dev_idx: int):
+        # 1. UnifiedBattery (0x1004)
+        f1004 = self._get_feature_index(h, dev_idx, 0x1004)
+        if f1004:
+            r = self._hidpp_xfer(h, 0x11, dev_idx, f1004, 0x1A, b"", 0.2)
+            if r and len(r) >= 7:
+                pct = int(r[4])
+                flags = int(r[6])
+                if 0 <= pct <= 100:
+                    return pct, (flags in (1, 2, 3))
+
+        # 2. BatteryStatus (0x1000)
+        f1000 = self._get_feature_index(h, dev_idx, 0x1000)
+        if f1000:
+            r = self._hidpp_xfer(h, 0x11, dev_idx, f1000, 0x0A, b"", 0.2)
+            if r and len(r) >= 7:
+                pct = int(r[4])
+                status = int(r[6])
+                if 0 <= pct <= 100:
+                    return pct, (status in (1, 2, 3))
+
+        # 3. BatteryVoltage (0x1001) — грубая оценка по милливольтам Li-Ion
+        f1001 = self._get_feature_index(h, dev_idx, 0x1001)
+        if f1001:
+            r = self._hidpp_xfer(h, 0x11, dev_idx, f1001, 0x0A, b"", 0.2)
+            if r and len(r) >= 7:
+                mv = (int(r[4]) << 8) | int(r[5])
+                if 3200 <= mv <= 4300:
+                    pct = max(0, min(100, int((mv - 3500) * 100 / 700)))
+                    return pct, (int(r[6]) & 0x80) != 0
+
+        return None, False
+
+    def poll(self) -> dict:
+        devs = [d for d in hid.enumerate(self.VID, 0) if d.get("usage_page") == 0xFF00]
+        if not devs:
+            return dict(self._cache)
+
+        seen_pids = set()
+        for d in devs:
+            pid = int(d.get("product_id") or 0)
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            prod_str = (d.get("product_string") or "Logitech Device").strip()
+            is_receiver = "receiver" in prod_str.lower() or "unifying" in prod_str.lower() or "bolt" in prod_str.lower()
+            slots = [0x01, 0x02, 0x03, 0xFF] if is_receiver else [0xFF, 0x01]
+
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+
+                for slot in slots:
+                    pct, charging = self._read_battery(h, slot)
+                    if pct is None:
+                        continue
+                    real_name = self._read_device_name(h, slot, prod_str)
+                    dev_id = f"logitech_{pid:04x}_{slot:02x}"
+                    kind = _infer_kind_from_text(real_name)
+                    self._cache[dev_id] = {
+                        "id": dev_id,
+                        "name": real_name,
+                        "kind": kind,
+                        "vid": f"{self.VID:04X}",
+                        "pid": f"{pid:04X}",
+                        "donglePresent": True,
+                        "connected": True,
+                        "sleeping": False,
+                        "percent": pct,
+                        "charging": charging,
+                        "lastUpdated": int(time.time() * 1000),
+                        "extra": {"protocol": "HID++ 2.0"},
+                    }
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+        return dict(self._cache)
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _DEVPROPKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", wintypes.ULONG)]
+
+
+def _make_guid(d1, d2, d3, d4_hex):
+    return _GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*bytes.fromhex(d4_hex)))
+
+
+_KEY_BT_BATT = _DEVPROPKEY(_make_guid(0x104EA319, 0x6EE2, 0x4701, "BD478DDBF425BBE5"), 2)
+_KEY_FRIENDLY = _DEVPROPKEY(_make_guid(0xA45C254E, 0xDF1C, 0x4EFD, "802067D146A850E0"), 14)
+_KEY_NAME = _DEVPROPKEY(_make_guid(0xB725F130, 0x47EF, 0x101A, "A5F102608C9EEBAC"), 10)
+_KEY_CLASS = _DEVPROPKEY(_make_guid(0xA45C254E, 0xDF1C, 0x4EFD, "802067D146A850E0"), 9)
+
+
+class BluetoothBatteryScanner:
+    """
+    Читает заряд подключённых Bluetooth-устройств Windows через cfgmgr32.dll (без PowerShell и оверхеда).
+    """
+
+    def __init__(self):
+        self._cfgmgr = getattr(ctypes, "windll", None) and ctypes.windll.cfgmgr32
+
+    def _read_str_prop(self, devinst, key):
+        prop_type = wintypes.ULONG(0)
+        buf = ctypes.create_unicode_buffer(256)
+        sz = wintypes.ULONG(512)
+        if self._cfgmgr.CM_Get_DevNode_PropertyW(devinst, ctypes.byref(key), ctypes.byref(prop_type), buf, ctypes.byref(sz), 0) == 0:
+            return buf.value.strip()
+        return ""
+
+    def poll(self) -> list:
+        if not self._cfgmgr:
+            return []
+        try:
+            buf_len = wintypes.ULONG(0)
+            # CM_GETIDLIST_FILTER_PRESENT = 0x100
+            if self._cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(buf_len), None, 0x100) != 0 or buf_len.value == 0:
+                return []
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if self._cfgmgr.CM_Get_Device_ID_ListW(None, buf, buf_len.value, 0x100) != 0:
+                return []
+            raw = ctypes.wstring_at(buf, buf_len.value)
+            dev_ids = [s for s in raw.split("\0") if s and "BTH" in s.upper()]
+
+            by_name = {}
+            for node_id in dev_ids:
+                devinst = wintypes.DWORD(0)
+                if self._cfgmgr.CM_Locate_DevNodeW(ctypes.byref(devinst), node_id, 0) != 0:
+                    continue
+                prop_type = wintypes.ULONG(0)
+                val = ctypes.c_ubyte(0)
+                sz = wintypes.ULONG(1)
+                if self._cfgmgr.CM_Get_DevNode_PropertyW(
+                    devinst, ctypes.byref(_KEY_BT_BATT), ctypes.byref(prop_type), ctypes.byref(val), ctypes.byref(sz), 0
+                ) != 0:
+                    continue
+                pct = int(val.value)
+                if not (0 <= pct <= 100):
+                    continue
+                name = self._read_str_prop(devinst, _KEY_FRIENDLY) or self._read_str_prop(devinst, _KEY_NAME)
+                if not name:
+                    continue
+                dev_class = self._read_str_prop(devinst, _KEY_CLASS)
+                short_hash = hashlib.md5(name.lower().encode("utf-8")).hexdigest()[:8]
+                by_name[name.lower()] = {
+                    "id": f"bt_{short_hash}",
+                    "name": name,
+                    "kind": _infer_kind_from_text(name, dev_class),
+                    "vid": "BTLE",
+                    "pid": short_hash[:4].upper(),
+                    "donglePresent": True,
+                    "connected": True,
+                    "sleeping": False,
+                    "percent": pct,
+                    "charging": False,
+                    "lastUpdated": int(time.time() * 1000),
+                    "extra": {"protocol": "Bluetooth"},
+                }
+            return list(by_name.values())
+        except Exception:
+            return []

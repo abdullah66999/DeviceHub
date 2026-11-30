@@ -1,0 +1,579 @@
+# -*- coding: utf-8 -*-
+"""
+Главный фоновый демон DeviceHub:
+  - Поддержка чистого старта на любом ПК и сохранённой конфигурации пользователя
+  - Нативные драйверы батареи (MCHOSE, Attack Shark, AJAZZ, Logitech HID++ 2.0, Bluetooth Windows)
+  - Живой USB / 2.4GHz сканер и автоматический подбор фото устройств в фоне
+"""
+
+import json
+import os
+import sys
+import threading
+
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+sys.stdin.reconfigure(encoding="utf-8")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(BASE_DIR)
+DATA_DIR = os.environ.get("DEVICEHUB_DATA_DIR") or ROOT_DIR
+os.makedirs(DATA_DIR, exist_ok=True)
+CONFIG_PATH = os.path.join(DATA_DIR, "devicehub-config.json")
+USER_ASSETS_DIR = os.path.join(DATA_DIR, "user-assets")
+
+from hid_devices import (
+    MchoseV9ProDriver,
+    AttackSharkX3Driver,
+    AjazzAk820MaxDriver,
+    LogitechHidppDriver,
+    BluetoothBatteryScanner,
+)
+from audio_control import SystemControl
+from input_engine import InputEngine
+from device_scanner import (
+    scan_connected_hid_devices,
+    save_custom_device_image,
+    auto_fetch_device_image,
+    BUILTIN_ASSETS_BY_VIDPID,
+)
+
+# На новом ПК список изначально пустой — пользователь добавляет реальные устройства через «+»
+DEFAULT_USER_DEVICES = []
+
+DEFAULT_CONFIG = {
+    "snapTapEnabled": False,
+    "socdMode": "last",
+    "snapTapAD": True,
+    "snapTapWS": False,
+    "socdJitterMs": 0,
+    "blockWinKey": False,
+    "blockCapsLock": False,
+    "blockAltTab": False,
+    "blockAltF4": False,
+    "capsToF13": False,
+    "raltMuteMic": False,
+    "sniperEnabled": False,
+    "sniperKey": "lalt",
+    "sniperSpeed": 4,
+    "gameChatBalance": 0,
+    "autoCs2Profile": False,
+    "autoCs2VolumeEnabled": False,
+    "autoCs2Volume": 80,
+    "autoCs2MouseRaw": False,
+    "lowBatteryAlerts": True,
+    "lowBatteryThreshold": 20,
+    "pollIntervalSec": 8,
+    "cachedBattery": {},
+    "userDevices": DEFAULT_USER_DEVICES,
+}
+
+
+class DeviceHubDaemon:
+    def __init__(self):
+        self._stdout_lock = threading.Lock()
+        self._config_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._poll_trigger = threading.Event()
+        self._alerted_low = set()
+        self._prev_volume_before_cs2 = None
+
+        self.config = self._load_config()
+        self.sys_ctrl = SystemControl()
+
+        # Встроенные нативные драйверы батареи
+        self.mchose = MchoseV9ProDriver()
+        self.shark = AttackSharkX3Driver(on_update=self._emit_state)
+        self.ajazz = AjazzAk820MaxDriver()
+        self.logitech = LogitechHidppDriver()
+        self.bt = BluetoothBatteryScanner()
+
+        self._logitech_states = {}
+        self._bt_states = []
+        self._discovered_devices = []
+        self._seen_plugged_ids = None
+
+        self._restore_cached_battery()
+
+        self.input_engine = InputEngine(
+            on_state_change=self._on_input_change,
+            on_cs2_change=self._on_cs2_change,
+            on_mic_mute_toggle=self._toggle_mic_mute,
+        )
+        self.input_engine.update_config(self.config)
+
+    def _toggle_mic_mute(self):
+        try:
+            cur = self.sys_ctrl.get_audio_state()
+            new_mute = not bool(cur.get("micMuted"))
+            self.sys_ctrl.set_mic_mute(new_mute)
+            self._send({"type": "toast", "title": "DeviceHub", "body": f"Микрофон: {'выкл' if new_mute else 'вкл'}"})
+            self._emit_state(include_audio=True)
+        except Exception:
+            pass
+
+    def _load_config(self) -> dict:
+        cfg = dict(DEFAULT_CONFIG)
+        cfg["userDevices"] = []
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                if isinstance(saved, dict):
+                    cfg.update(saved)
+            except Exception:
+                pass
+        if not isinstance(cfg.get("userDevices"), list):
+            cfg["userDevices"] = []
+        return cfg
+
+    def _save_config(self):
+        with self._config_lock:
+            try:
+                with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                    json.dump(self.config, f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
+    def _restore_cached_battery(self):
+        cache = self.config.get("cachedBattery") or {}
+        for drv in (self.mchose, self.shark, self.ajazz):
+            saved = cache.get(drv.state.device_id)
+            if isinstance(saved, dict) and isinstance(saved.get("percent"), int):
+                drv.state.percent = saved["percent"]
+                drv.state.last_updated = float(saved.get("lastUpdated", 0))
+                drv.state.sleeping = True
+
+    def _update_battery_cache(self, devices_list):
+        cache = self.config.setdefault("cachedBattery", {})
+        dirty = False
+        for dev in devices_list:
+            if dev.get("connected") and dev.get("percent") is not None:
+                prev = cache.get(dev["id"])
+                new_val = {"percent": dev["percent"], "lastUpdated": (dev.get("lastUpdated") or 0) / 1000.0}
+                if not prev or prev.get("percent") != new_val["percent"]:
+                    cache[dev["id"]] = new_val
+                    dirty = True
+        if dirty:
+            self._save_config()
+
+    def _send(self, msg: dict):
+        with self._stdout_lock:
+            try:
+                sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+            except Exception:
+                pass
+
+    def _on_cs2_change(self, running: bool):
+        if running:
+            if self.config.get("autoCs2VolumeEnabled"):
+                try:
+                    cur = self.sys_ctrl.get_audio_state()
+                    self._prev_volume_before_cs2 = cur.get("speakerVolume")
+                    self.sys_ctrl.set_speaker_volume(int(self.config.get("autoCs2Volume", 80)))
+                except Exception:
+                    pass
+            if self.config.get("autoCs2MouseRaw"):
+                try:
+                    self.sys_ctrl.set_mouse_precision(False)
+                    self.sys_ctrl.set_mouse_speed(10)
+                except Exception:
+                    pass
+        else:
+            if self._prev_volume_before_cs2 is not None and self.config.get("autoCs2VolumeEnabled"):
+                try:
+                    self.sys_ctrl.set_speaker_volume(int(self._prev_volume_before_cs2))
+                except Exception:
+                    pass
+                self._prev_volume_before_cs2 = None
+
+    def _on_input_change(self, light=False, toast=None):
+        if toast:
+            self._send({"type": "toast", "title": "DeviceHub", "body": toast})
+        self._emit_state(include_audio=False)
+
+    def _check_low_battery_alerts(self, devices_list):
+        if not self.config.get("lowBatteryAlerts", True):
+            return
+        threshold = int(self.config.get("lowBatteryThreshold", 20))
+        for dev in devices_list:
+            dev_id = dev["id"]
+            pct = dev.get("percent")
+            if pct is None or dev.get("charging") or not dev.get("connected"):
+                if pct is not None and pct > threshold + 5:
+                    self._alerted_low.discard(dev_id)
+                continue
+            if pct <= threshold and dev_id not in self._alerted_low:
+                self._alerted_low.add(dev_id)
+                self._send({
+                    "type": "low_battery",
+                    "deviceId": dev_id,
+                    "name": dev["name"],
+                    "percent": pct,
+                })
+            elif pct > threshold + 5:
+                self._alerted_low.discard(dev_id)
+
+    def _build_device_list(self) -> list:
+        """Объединяет пользовательский список устройств с живыми данными HID / Logitech / Bluetooth драйверов."""
+        native_map = {
+            "mchose_v9_pro": self.mchose.state.to_dict(),
+            "attack_shark_x3": self.shark.get_state().to_dict(),
+            "ajazz_ak820_max": self.ajazz.state.to_dict(),
+        }
+        for l_id, l_state in self._logitech_states.items():
+            native_map[l_id] = l_state
+
+        bt_by_id = {b["id"]: b for b in self._bt_states}
+        bt_by_name = {b["name"].lower(): b for b in self._bt_states}
+        native_by_vidpid = {
+            (d["vid"], d["pid"]): d for d in native_map.values()
+        }
+        scanned_vidpids = {(d.get("vid"), d.get("pid")) for d in self._discovered_devices}
+        scanned_ids = {d.get("id") for d in self._discovered_devices}
+        cache = self.config.get("cachedBattery") or {}
+
+        result = []
+        for udev in self.config.get("userDevices", []):
+            uid = udev.get("id")
+            vid = (udev.get("vid") or "").upper()
+            pid = (udev.get("pid") or "").upper()
+            uname_low = (udev.get("name") or "").lower()
+
+            live = (
+                native_map.get(uid)
+                or native_by_vidpid.get((vid, pid))
+                or bt_by_id.get(uid)
+                or bt_by_name.get(uname_low)
+            )
+            if live:
+                merged = dict(live)
+                merged["id"] = uid
+                merged["name"] = udev.get("name") or live["name"]
+                merged["shortName"] = udev.get("shortName") or merged["name"]
+                merged["kind"] = udev.get("kind") or live["kind"]
+                merged["brand"] = udev.get("brand") or ""
+                merged["image"] = udev.get("image") or f"./assets/{uid}.png"
+                merged["tint"] = "white"
+                merged["isCustom"] = uid not in ("mchose_v9_pro", "attack_shark_x3", "ajazz_ak820_max")
+                result.append(merged)
+            else:
+                # Обычное USB / радиоканальное устройство: проверяем реальное наличие в USB
+                present = (
+                    (vid, pid) in scanned_vidpids
+                    or uid in scanned_ids
+                    or (vid in ("", "0000") and pid in ("", "0000"))
+                )
+                saved_batt = cache.get(uid)
+                pct = saved_batt.get("percent") if isinstance(saved_batt, dict) else None
+                result.append({
+                    "id": uid,
+                    "name": udev.get("name") or "Устройство",
+                    "shortName": udev.get("shortName") or udev.get("name") or "Устройство",
+                    "kind": udev.get("kind") or "mouse",
+                    "brand": udev.get("brand") or "",
+                    "vid": vid or "0000",
+                    "pid": pid or "0000",
+                    "image": udev.get("image") or "./assets/attack_shark_x3.png",
+                    "tint": "white",
+                    "donglePresent": present,
+                    "connected": present,
+                    "sleeping": not present and pct is not None,
+                    "percent": pct,
+                    "charging": False,
+                    "lastUpdated": None,
+                    "extra": {},
+                    "isCustom": True,
+                })
+        return result
+
+    def _refresh_discovered(self):
+        scanned = scan_connected_hid_devices(
+            logitech_items=list(self._logitech_states.values()),
+            bt_items=self._bt_states,
+        )
+        self._discovered_devices = scanned
+        cur_ids = {d["id"]: d for d in scanned}
+        if self._seen_plugged_ids is None:
+            self._seen_plugged_ids = set(cur_ids.keys())
+            return
+
+        added_ids = {d.get("id") for d in self.config.get("userDevices", [])}
+        new_plugs = [d for did, d in cur_ids.items() if did not in self._seen_plugged_ids and did not in added_ids]
+        self._seen_plugged_ids = set(cur_ids.keys())
+
+        if new_plugs:
+            first = new_plugs[0]
+            self._send({
+                "type": "toast",
+                "title": "Новое устройство",
+                "body": f"Подключено: {first['name']} — можно добавить через «+»",
+            })
+
+    def _emit_state(self, include_audio=False):
+        devices = self._build_device_list()
+        self._update_battery_cache(devices)
+        self._check_low_battery_alerts(devices)
+
+        added_ids = {d.get("id") for d in devices}
+        added_vp = {(d.get("vid"), d.get("pid")) for d in devices if d.get("vid") and d.get("pid")}
+        unadded = [
+            d for d in self._discovered_devices
+            if d["id"] not in added_ids and (d["vid"], d["pid"]) not in added_vp
+        ]
+
+        payload = {
+            "type": "state",
+            "devices": devices,
+            "discoveredDevices": unadded,
+            "input": self.input_engine.get_state(),
+            "config": self.config,
+            "mouseSystem": self.sys_ctrl.get_mouse_settings(),
+            "keyboardSystem": self.sys_ctrl.get_keyboard_settings(),
+        }
+        if include_audio:
+            payload["audio"] = self.sys_ctrl.get_audio_state()
+        self._send(payload)
+
+    def _poll_loop(self):
+        while not self._stop.is_set():
+            user_devs = self.config.get("userDevices", [])
+            has_mchose = any(d.get("id") == "mchose_v9_pro" or (d.get("vid") == "291D" and d.get("pid") == "385D") for d in user_devs)
+            has_ajazz = any(d.get("id") == "ajazz_ak820_max" or (d.get("vid") == "0C45" and d.get("pid") == "FEFC") for d in user_devs)
+
+            if has_mchose or not user_devs:
+                try:
+                    self.mchose.poll()
+                except Exception:
+                    pass
+            if has_ajazz or not user_devs:
+                try:
+                    self.ajazz.poll()
+                except Exception:
+                    pass
+
+            try:
+                self._logitech_states = self.logitech.poll()
+            except Exception:
+                pass
+            try:
+                self._bt_states = self.bt.poll()
+            except Exception:
+                pass
+            try:
+                self._refresh_discovered()
+            except Exception:
+                pass
+
+            self._emit_state(include_audio=True)
+
+            interval = max(4, min(60, int(self.config.get("pollIntervalSec", 8))))
+            self._poll_trigger.wait(timeout=interval)
+            self._poll_trigger.clear()
+
+    def _async_fetch_device_photo(self, dev_id: str, name: str, kind: str, vid: str, pid: str):
+        try:
+            fetched = auto_fetch_device_image(name, kind, vid, pid, USER_ASSETS_DIR)
+            if not fetched:
+                return
+            for item in self.config.get("userDevices", []):
+                if item.get("id") == dev_id:
+                    item["image"] = fetched
+                    break
+            self._save_config()
+            self._emit_state(include_audio=False)
+        except Exception:
+            pass
+
+    def _handle_command(self, cmd: dict):
+        action = cmd.get("action")
+
+        if action == "poll_now":
+            self._poll_trigger.set()
+
+        elif action == "get_state":
+            if not self._discovered_devices:
+                try:
+                    self._discovered_devices = scan_connected_hid_devices(
+                        logitech_items=list(self._logitech_states.values()),
+                        bt_items=self._bt_states,
+                    )
+                except Exception:
+                    pass
+            self._emit_state(include_audio=True)
+
+        elif action == "scan_devices":
+            try:
+                self._logitech_states = self.logitech.poll()
+                self._bt_states = self.bt.poll()
+            except Exception:
+                pass
+            scanned = scan_connected_hid_devices(
+                logitech_items=list(self._logitech_states.values()),
+                bt_items=self._bt_states,
+            )
+            self._discovered_devices = scanned
+            self._send({"type": "scan_result", "devices": scanned})
+
+        elif action == "add_device":
+            dev = cmd.get("device") or {}
+            if not dev.get("id") or not dev.get("name"):
+                return
+            img_data = dev.pop("imageDataUrl", None)
+            auto_fetch = bool(dev.pop("autoFetchImage", False))
+            need_bg_photo = False
+
+            if img_data:
+                try:
+                    rel_path = save_custom_device_image(img_data, USER_ASSETS_DIR, auto_cutout=True)
+                    dev["image"] = f"./{rel_path}"
+                except Exception:
+                    pass
+            elif auto_fetch:
+                vp = ((dev.get("vid") or "").upper(), (dev.get("pid") or "").upper())
+                if vp in BUILTIN_ASSETS_BY_VIDPID:
+                    dev["image"] = BUILTIN_ASSETS_BY_VIDPID[vp]
+                else:
+                    need_bg_photo = True
+
+            if not dev.get("image"):
+                defaults = {
+                    "headset": "./assets/mchose_v9_pro.png",
+                    "mouse": "./assets/attack_shark_x3.png",
+                    "keyboard": "./assets/ajazz_ak820_max.png",
+                }
+                dev["image"] = defaults.get(dev.get("kind"), "./assets/attack_shark_x3.png")
+            if not dev.get("shortName"):
+                dev["shortName"] = dev["name"]
+
+            user_devs = self.config.setdefault("userDevices", [])
+            existing_idx = next((i for i, x in enumerate(user_devs) if x.get("id") == dev["id"]), None)
+            if existing_idx is not None:
+                user_devs[existing_idx].update(dev)
+            else:
+                user_devs.append(dev)
+            self._save_config()
+            self._emit_state(include_audio=False)
+            self._send({"type": "toast", "title": "DeviceHub", "body": f"Добавлено: {dev['name']}"})
+
+            if need_bg_photo:
+                threading.Thread(
+                    target=self._async_fetch_device_photo,
+                    args=(dev["id"], dev["name"], dev.get("kind", "mouse"), dev.get("vid", ""), dev.get("pid", "")),
+                    daemon=True,
+                ).start()
+
+        elif action == "update_device":
+            dev_id = cmd.get("id")
+            patch = cmd.get("patch") or {}
+            img_data = patch.pop("imageDataUrl", None)
+            if img_data:
+                try:
+                    rel_path = save_custom_device_image(img_data, USER_ASSETS_DIR, auto_cutout=True)
+                    patch["image"] = f"./{rel_path}"
+                except Exception:
+                    pass
+            for item in self.config.get("userDevices", []):
+                if item.get("id") == dev_id:
+                    item.update(patch)
+                    break
+            self._save_config()
+            self._emit_state(include_audio=False)
+
+        elif action == "remove_device":
+            dev_id = cmd.get("id")
+            user_devs = self.config.get("userDevices", [])
+            self.config["userDevices"] = [d for d in user_devs if d.get("id") != dev_id]
+            self._save_config()
+            self._emit_state(include_audio=False)
+
+        elif action == "set_config":
+            patch = cmd.get("config", {})
+            if isinstance(patch, dict):
+                self.config.update(patch)
+                self._save_config()
+                self.input_engine.update_config(self.config)
+                self._emit_state(include_audio=False)
+
+        elif action == "set_audio":
+            if "speakerVolume" in cmd:
+                self.sys_ctrl.set_speaker_volume(cmd["speakerVolume"])
+            if "speakerMuted" in cmd:
+                self.sys_ctrl.set_speaker_mute(bool(cmd["speakerMuted"]))
+            if "balance" in cmd:
+                self.sys_ctrl.set_speaker_balance(cmd["balance"])
+            if "micVolume" in cmd:
+                self.sys_ctrl.set_mic_volume(cmd["micVolume"])
+            if "micMuted" in cmd:
+                self.sys_ctrl.set_mic_mute(bool(cmd["micMuted"]))
+            if "gameChatBalance" in cmd:
+                val = max(-100, min(100, int(cmd["gameChatBalance"])))
+                self.config["gameChatBalance"] = val
+                self.sys_ctrl.set_game_chat_balance(val)
+            if cmd.get("sync"):
+                self._emit_state(include_audio=True)
+
+        elif action == "set_app_audio":
+            self.sys_ctrl.set_app_session_volume(
+                cmd.get("process", ""),
+                volume=cmd.get("volume"),
+                muted=cmd.get("muted"),
+            )
+            if cmd.get("sync"):
+                self._emit_state(include_audio=True)
+
+        elif action == "set_mouse_system":
+            if "pointerSpeed" in cmd:
+                self.sys_ctrl.set_mouse_speed(cmd["pointerSpeed"])
+            if "enhancePointerPrecision" in cmd:
+                self.sys_ctrl.set_mouse_precision(bool(cmd["enhancePointerPrecision"]))
+            if "wheelScrollLines" in cmd:
+                self.sys_ctrl.set_wheel_scroll_lines(cmd["wheelScrollLines"])
+            if "doubleClickMs" in cmd:
+                self.sys_ctrl.set_double_click_ms(cmd["doubleClickMs"])
+            if "swapButtons" in cmd:
+                self.sys_ctrl.set_swap_buttons(bool(cmd["swapButtons"]))
+            if cmd.get("sync", True):
+                self._emit_state(include_audio=False)
+
+        elif action == "set_keyboard_system":
+            if "repeatDelay" in cmd:
+                self.sys_ctrl.set_keyboard_delay(cmd["repeatDelay"])
+            if "repeatSpeed" in cmd:
+                self.sys_ctrl.set_keyboard_speed(cmd["repeatSpeed"])
+            if cmd.get("sync", True):
+                self._emit_state(include_audio=False)
+
+        elif action == "quit":
+            self._stop.set()
+            self._poll_trigger.set()
+
+    def run(self):
+        self.shark.start()
+        self.input_engine.start()
+
+        poll_thread = threading.Thread(target=self._poll_loop, name="BatteryPollLoop", daemon=True)
+        poll_thread.start()
+
+        try:
+            for line in sys.stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    cmd = json.loads(line)
+                    self._handle_command(cmd)
+                except Exception as e:
+                    self._send({"type": "error", "message": str(e)})
+                if self._stop.is_set():
+                    break
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._stop.set()
+            self.shark.stop()
+            self.input_engine.stop()
+
+
+if __name__ == "__main__":
+    DeviceHubDaemon().run()
