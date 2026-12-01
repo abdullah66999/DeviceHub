@@ -82,6 +82,7 @@ export default function App() {
   const [keyboardSystem, setKeyboardSystem] = useState({
     repeatDelay: 1,
     repeatSpeed: 31,
+    accessibilityDisabled: false,
   });
 
   const [inputState, setInputState] = useState({
@@ -91,6 +92,9 @@ export default function App() {
     snapTapAD: true,
     snapTapWS: false,
     socdJitterMs: 0,
+    socdOnlyInGame: true,
+    counterStrafeTrainer: true,
+    liveTesterActive: false,
     blockWinKey: false,
     blockCapsLock: false,
     blockAltTab: false,
@@ -106,6 +110,7 @@ export default function App() {
     autoActivated: false,
     socdTriggers: 0,
     hookActive: false,
+    counterStrafe: { total: 0, ideal: 0, idealPct: 0, avgOverlapMs: 0, avgGapMs: 0, events: [] },
   });
 
   const [config, setConfig] = useState({
@@ -114,6 +119,8 @@ export default function App() {
     snapTapAD: true,
     snapTapWS: false,
     socdJitterMs: 0,
+    socdOnlyInGame: true,
+    counterStrafeTrainer: true,
     blockWinKey: false,
     blockCapsLock: false,
     blockAltTab: false,
@@ -153,6 +160,7 @@ export default function App() {
   const hubHeadingRef = useRef(null);
   const detailHeadingRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const lastConfigEditAtRef = useRef(0);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -212,7 +220,9 @@ export default function App() {
       }
       if (payload.audio) setAudio(payload.audio);
       if (payload.input) setInputState(payload.input);
-      if (payload.config) setConfig((prev) => ({ ...prev, ...payload.config }));
+      if (payload.config && Date.now() - lastConfigEditAtRef.current > 1400) {
+        setConfig((prev) => ({ ...prev, ...payload.config }));
+      }
       if (payload.mouseSystem) setMouseSystem(payload.mouseSystem);
       if (payload.keyboardSystem) setKeyboardSystem(payload.keyboardSystem);
       setRefreshing(false);
@@ -238,6 +248,10 @@ export default function App() {
       setScanning(false);
     });
 
+    const unsubInputLive = api.onInputLive?.((inp) => {
+      if (inp) setInputState(inp);
+    });
+
     api.requestState();
     api.requestAppSettings?.();
 
@@ -247,6 +261,7 @@ export default function App() {
       unsubNav?.();
       unsubAppSettings?.();
       unsubScan?.();
+      unsubInputLive?.();
     };
   }, [showToast]);
 
@@ -323,6 +338,7 @@ export default function App() {
   };
 
   const handleUpdateConfig = (patch) => {
+    lastConfigEditAtRef.current = Date.now();
     setConfig((prev) => ({ ...prev, ...patch }));
     window.deviceHub?.setConfig(patch);
   };
@@ -707,11 +723,16 @@ export default function App() {
             )}
             {activeDevice.kind === 'keyboard' && (
               <KeyboardPanel
+                device={activeDevice}
                 inputState={inputState}
                 config={config}
                 keyboardSystem={keyboardSystem}
                 onUpdateConfig={handleUpdateConfig}
                 onSetKeyboardSystem={handleSetKeyboardSystem}
+                onResetCounterStrafe={() => window.deviceHub?.resetCounterStrafe?.()}
+                onSetKeyboardTester={(active) => window.deviceHub?.setKeyboardTester?.(active)}
+                onOpenWebHid={(url) => window.deviceHub?.openWebHidConfig?.(url)}
+                onOpenExternal={(url) => window.deviceHub?.openExternalUrl?.(url)}
               />
             )}
             {activeDevice.kind === 'gamepad' && (

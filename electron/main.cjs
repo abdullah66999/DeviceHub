@@ -12,6 +12,7 @@ const {
   protocol,
   session,
   clipboard,
+  shell,
 } = require('electron');
 
 protocol.registerSchemesAsPrivileged([
@@ -323,6 +324,10 @@ function startPythonDaemon() {
             mainWindow.webContents.send('daemon:state', msg);
           }
           updateTrayFromState(msg);
+        } else if (msg.type === 'input_live') {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('daemon:input-live', msg.input || {});
+          }
         } else if (msg.type === 'scan_result') {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('daemon:scan-result', msg.devices || []);
@@ -494,6 +499,65 @@ ipcMain.on('app:set-settings', (_, patch) => {
   }
 });
 
+let webHidWindow = null;
+
+function openWebHidWindow(targetUrl = 'https://ajazz.driveall.cn/') {
+  let parsed;
+  try {
+    parsed = new URL(String(targetUrl));
+    if (parsed.protocol !== 'https:') return;
+  } catch {
+    return;
+  }
+
+  if (webHidWindow && !webHidWindow.isDestroyed()) {
+    webHidWindow.loadURL(parsed.href);
+    webHidWindow.focus();
+    return;
+  }
+
+  webHidWindow = new BrowserWindow({
+    width: 1180,
+    height: 780,
+    minWidth: 920,
+    minHeight: 620,
+    title: 'AJAZZ WebHID · Rapid Trigger Конфигуратор',
+    autoHideMenuBar: true,
+    backgroundColor: '#0a0d14',
+    icon: fs.existsSync(APP_ICO_PATH) ? APP_ICO_PATH : APP_PNG_PATH,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // Автоматически разрешаем WebHID-доступ внутри официального окна конфигуратора AJAZZ
+  webHidWindow.webContents.session.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    const list = details.deviceList || [];
+    const ajazzDev = list.find((d) => d.vendorId === 0x0c45) || list[0];
+    callback(ajazzDev ? ajazzDev.deviceId : '');
+  });
+
+  webHidWindow.on('closed', () => {
+    webHidWindow = null;
+  });
+
+  webHidWindow.loadURL(parsed.href);
+}
+
+ipcMain.on('keyboard:open-webhid', (_, url) => {
+  openWebHidWindow(url || 'https://ajazz.driveall.cn/');
+});
+
+ipcMain.on('app:open-external', (_, url) => {
+  try {
+    const parsed = new URL(String(url));
+    if (parsed.protocol === 'https:') shell.openExternal(parsed.href);
+  } catch {}
+});
+
 ipcMain.on('window:minimize', () => mainWindow?.minimize());
 ipcMain.on('window:hide', () => hideWindowToTray());
 ipcMain.on('mic:monitoring-state', (_, active) => {
@@ -503,10 +567,11 @@ ipcMain.on('mic:monitoring-state', (_, active) => {
 app.on('second-instance', () => showWindow());
 
 app.whenReady().then(() => {
-  // Разрешаем доступ к микрофону внутри DeviceHub (для модулятора голоса)
+  // Разрешаем доступ к микрофону и WebHID внутри DeviceHub (для голоса и магнитной клавиатуры)
   session.defaultSession.setPermissionRequestHandler((_, permission, callback) => {
-    callback(permission === 'media' || permission === 'audioCapture' || permission === 'notifications');
+    callback(permission === 'media' || permission === 'audioCapture' || permission === 'notifications' || permission === 'hid');
   });
+  session.defaultSession.setDevicePermissionHandler((details) => details.deviceType === 'hid');
 
   registerAppProtocol();
   startPythonDaemon();

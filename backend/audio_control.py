@@ -5,6 +5,7 @@
 """
 
 import ctypes
+import winreg
 import comtypes
 from comtypes import CLSCTX_ALL
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, ISimpleAudioVolume, EDataFlow, ERole
@@ -283,10 +284,37 @@ class SystemControl:
         speed = ctypes.c_uint(31)
         user32.SystemParametersInfoW(0x0016, 0, ctypes.byref(delay), 0)
         user32.SystemParametersInfoW(0x000A, 0, ctypes.byref(speed), 0)
+        acc_disabled = self.get_accessibility_keys_disabled()
         return {
             "repeatDelay": int(delay.value),
             "repeatSpeed": int(speed.value),
+            "accessibilityDisabled": acc_disabled,
         }
+
+    @staticmethod
+    def get_accessibility_keys_disabled() -> bool:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\StickyKeys", 0, winreg.KEY_READ) as k1:
+                v1, _ = winreg.QueryValueEx(k1, "Flags")
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\Keyboard Response", 0, winreg.KEY_READ) as k2:
+                v2, _ = winreg.QueryValueEx(k2, "Flags")
+            return str(v1) == "506" and str(v2) == "122"
+        except Exception:
+            return False
+
+    @staticmethod
+    def set_accessibility_keys_disabled(disabled: bool):
+        targets = (
+            (r"Control Panel\Accessibility\StickyKeys", "506" if disabled else "510"),
+            (r"Control Panel\Accessibility\Keyboard Response", "122" if disabled else "126"),
+            (r"Control Panel\Accessibility\ToggleKeys", "58" if disabled else "62"),
+        )
+        for path, val in targets:
+            try:
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, "Flags", 0, winreg.REG_SZ, val)
+            except Exception:
+                pass
 
     def set_keyboard_delay(self, delay: int):
         val = max(0, min(3, int(delay)))

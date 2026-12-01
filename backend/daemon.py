@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     "snapTapAD": True,
     "snapTapWS": False,
     "socdJitterMs": 0,
+    "socdOnlyInGame": True,
+    "counterStrafeTrainer": True,
     "blockWinKey": False,
     "blockCapsLock": False,
     "blockAltTab": False,
@@ -83,6 +85,8 @@ class DeviceHubDaemon:
         self._poll_trigger = threading.Event()
         self._alerted_low = set()
         self._prev_volume_before_cs2 = None
+        self._input_emit_lock = threading.Lock()
+        self._input_emit_timer = None
 
         self.config = self._load_config()
         self.sys_ctrl = SystemControl()
@@ -202,7 +206,25 @@ class DeviceHubDaemon:
     def _on_input_change(self, light=False, toast=None):
         if toast:
             self._send({"type": "toast", "title": "DeviceHub", "body": toast})
-        self._emit_state(include_audio=False)
+        # Отправляем лёгкое обновление input-состояния асинхронно с троттлингом ~50 мс,
+        # чтобы WH_KEYBOARD_LL хук никогда не блокировался на перерисовках.
+        if light:
+            with self._input_emit_lock:
+                if self._input_emit_timer is not None:
+                    return
+                def _flush():
+                    with self._input_emit_lock:
+                        self._input_emit_timer = None
+                    try:
+                        self._send({"type": "input_live", "input": self.input_engine.get_state()})
+                    except Exception:
+                        pass
+                t = threading.Timer(0.05, _flush)
+                t.daemon = True
+                self._input_emit_timer = t
+                t.start()
+            return
+        threading.Thread(target=lambda: self._emit_state(include_audio=False), daemon=True).start()
 
     def _check_low_battery_alerts(self, devices_list):
         if not self.config.get("lowBatteryAlerts", True):
@@ -573,8 +595,19 @@ class DeviceHubDaemon:
                 self.sys_ctrl.set_keyboard_delay(cmd["repeatDelay"])
             if "repeatSpeed" in cmd:
                 self.sys_ctrl.set_keyboard_speed(cmd["repeatSpeed"])
+            if "accessibilityDisabled" in cmd:
+                self.sys_ctrl.set_accessibility_keys_disabled(bool(cmd["accessibilityDisabled"]))
             if cmd.get("sync", True):
                 self._emit_state(include_audio=False)
+
+        elif action == "reset_counter_strafe":
+            self.input_engine.reset_counter_strafe()
+            self._send({"type": "input_live", "input": self.input_engine.get_state()})
+            self._send({"type": "toast", "title": "DeviceHub", "body": "Статистика контрстрейфов сброшена"})
+
+        elif action == "set_live_tester":
+            self.input_engine.set_live_tester(bool(cmd.get("active", False)))
+            self._send({"type": "input_live", "input": self.input_engine.get_state()})
 
         elif action == "quit":
             self._stop.set()

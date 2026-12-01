@@ -13,6 +13,10 @@ contextBridge.exposeInMainWorld('deviceHub', {
   setAppAudio: (payload) => ipcRenderer.send('daemon:command', { action: 'set_app_audio', ...payload }),
   setMouseSystem: (payload) => ipcRenderer.send('daemon:command', { action: 'set_mouse_system', ...payload }),
   setKeyboardSystem: (payload) => ipcRenderer.send('daemon:command', { action: 'set_keyboard_system', ...payload }),
+  resetCounterStrafe: () => ipcRenderer.send('daemon:command', { action: 'reset_counter_strafe' }),
+  setKeyboardTester: (active) => ipcRenderer.send('daemon:command', { action: 'set_live_tester', active: Boolean(active) }),
+  openWebHidConfig: (url) => ipcRenderer.send('keyboard:open-webhid', url),
+  openExternalUrl: (url) => ipcRenderer.send('app:open-external', url),
 
   requestAppSettings: () => ipcRenderer.send('app:get-settings'),
   setAppSettings: (patch) => ipcRenderer.send('app:set-settings', patch),
@@ -26,6 +30,11 @@ contextBridge.exposeInMainWorld('deviceHub', {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('daemon:state', handler);
     return () => ipcRenderer.removeListener('daemon:state', handler);
+  },
+  onInputLive: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('daemon:input-live', handler);
+    return () => ipcRenderer.removeListener('daemon:input-live', handler);
   },
   onScanResult: (cb) => {
     const handler = (_, data) => cb(data);

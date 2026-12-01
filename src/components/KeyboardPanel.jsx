@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Keyboard, Gamepad2 } from 'lucide-react';
+import { Keyboard, Gamepad2, Gauge, RotateCcw, ExternalLink, Cable, Radio } from 'lucide-react';
 import { AppleSwitch } from './AppleSwitch.jsx';
 import { LiquidSlider } from './LiquidSlider.jsx';
 import { GlassTooltip } from './GlassTooltip.jsx';
@@ -10,13 +10,35 @@ const SOCD_MODES = [
   { id: 'first', label: 'First Input', meta: 'Первая' },
 ];
 
-export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConfig, onSetKeyboardSystem }) {
+export function KeyboardPanel({
+  device,
+  inputState,
+  config,
+  keyboardSystem,
+  onUpdateConfig,
+  onSetKeyboardSystem,
+  onResetCounterStrafe,
+  onSetKeyboardTester,
+  onOpenWebHid,
+  onOpenExternal,
+}) {
   const [tab, setTab] = useState('snaptap');
   const [pressedWasd, setPressedWasd] = useState({ w: false, a: false, s: false, d: false });
   const [activeCodes, setActiveCodes] = useState([]);
   const [maxNkro, setMaxNkro] = useState(0);
   const [lastHoldMs, setLastHoldMs] = useState(null);
   const downTimeRef = useRef({});
+  const cs = inputState.counterStrafe || { total: 0, ideal: 0, idealPct: 0, avgOverlapMs: 0, avgGapMs: 0, events: [] };
+
+  // Включаем быстрый live-поток анализатора, пока пользователь открыл вкладку Snap Tap / WASD
+  const testerCbRef = useRef(onSetKeyboardTester);
+  testerCbRef.current = onSetKeyboardTester;
+  useEffect(() => {
+    testerCbRef.current?.(tab === 'snaptap');
+    return () => {
+      testerCbRef.current?.(false);
+    };
+  }, [tab]);
 
   useEffect(() => {
     const mapWasd = (code) => {
@@ -70,9 +92,10 @@ export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConf
 
   return (
     <div className="flex flex-col gap-5">
-      <div role="tablist" aria-label="Параметры клавиатуры" className="inline-flex p-1 rounded-2xl liquid-pill self-start gap-0.5">
+      <div role="tablist" aria-label="Параметры клавиатуры" className="inline-flex p-1 rounded-2xl liquid-pill self-start gap-0.5 flex-wrap">
         {[
-          { id: 'snaptap', label: 'Snap Tap · SOCD' },
+          { id: 'snaptap', label: 'Snap Tap · Контрстрейфы' },
+          { id: 'rapidtrigger', label: 'Магнитка · Rapid Trigger' },
           { id: 'gamemode', label: 'Игровой режим · KeyControl' },
           { id: 'keys', label: 'Отклик и NKRO' },
         ].map((item) => (
@@ -110,6 +133,15 @@ export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConf
                 >
                   {isSnapActive ? (inputState.autoActivated ? 'Авто' : 'Активен') : 'Выкл'}
                 </span>
+                <span className="px-2 py-0.5 rounded-full bg-[#34C759]/14 text-[#1e9e42] dark:text-[#4ade80] text-[10.5px] font-semibold">
+                  FACEIT OK
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-full bg-[#FF9500]/16 text-[#c76a00] dark:text-[#fbbf24] text-[10.5px] font-semibold"
+                  title="На официальных серверах Valve Premier / ММ за Snap Tap может прилететь кик (Input automation)"
+                >
+                  Premier ⛔
+                </span>
               </div>
               <span className="text-[11.5px] font-mono text-[var(--text-tertiary)]">Ctrl+Shift+F9</span>
             </div>
@@ -118,6 +150,28 @@ export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConf
               checked={config.snapTapEnabled}
               onChange={(v) => onUpdateConfig({ snapTapEnabled: v })}
               label="Активен вручную"
+            />
+            <AppleSwitch
+              checked={config.socdOnlyInGame !== false}
+              onChange={(v) => onUpdateConfig({ socdOnlyInGame: v })}
+              label="Только в окне игры (не мешать в чате)"
+              badge={
+                <GlassTooltip
+                  title="Фильтр активного окна"
+                  text="В браузере, Discord и блокноте Snap Tap не срабатывает, чтобы спокойно печатать текст, а включается только в игре и здесь на тесте."
+                />
+              }
+            />
+            <AppleSwitch
+              checked={config.counterStrafeTrainer !== false}
+              onChange={(v) => onUpdateConfig({ counterStrafeTrainer: v })}
+              label="Тренажёр контрстрейфов (100% VAC Safe)"
+              badge={
+                <GlassTooltip
+                  title="Легальный замер тайминга рук"
+                  text="Только считывает переходы A↔D и считает перехлёст в миллисекундах без подмены клавиш. Безопасно даже в Premier."
+                />
+              }
             />
 
             <div className="flex flex-col gap-1.5">
@@ -169,14 +223,24 @@ export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConf
             </div>
           </div>
 
-          {/* Тест WASD с чёткими зеркальными 3D-кейкапами! */}
-          <div className="md:col-span-5 liquid-glass rounded-3xl p-5 flex flex-col justify-between gap-4 stagger-reveal" style={{ animationDelay: '45ms' }}>
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-semibold">Тест WASD</span>
-              <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">SOCD: {inputState.socdTriggers || 0}</span>
+          {/* Тест WASD + живой анализатор контрстрейфов CS2 */}
+          <div className="md:col-span-5 liquid-glass rounded-3xl p-5 flex flex-col justify-between gap-3 stagger-reveal" style={{ animationDelay: '45ms' }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[14px] font-semibold">Тест WASD и Контрстрейфы</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">SOCD: {inputState.socdTriggers || 0}</span>
+                <button
+                  type="button"
+                  onClick={() => onResetCounterStrafe?.()}
+                  title="Сбросить замер контрстрейфов"
+                  className="p-1.5 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[var(--text-secondary)] ios-spring cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-col items-center gap-2.5 py-4">
+            <div className="flex flex-col items-center gap-2 py-2">
               <KeyCap letter="W" active={pressedWasd.w} socd={isSnapActive && config.snapTapWS} />
               <div className="flex items-center gap-2.5">
                 <KeyCap letter="A" active={pressedWasd.a} socd={isSnapActive && config.snapTapAD} />
@@ -185,9 +249,152 @@ export function KeyboardPanel({ inputState, config, keyboardSystem, onUpdateConf
               </div>
             </div>
 
-            <div className="text-[12px] text-[var(--text-secondary)] text-center">
-              Зажми A и нажми D для проверки
+            <div className="rounded-2xl bg-[var(--glass-subtle)] p-2.5 flex flex-col gap-2">
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="rounded-xl bg-[var(--glass-hover)] py-1.5 px-1">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Идеально</div>
+                  <div className="text-[13px] font-bold tabular-nums text-[#1e9e42] dark:text-[#4ade80]">
+                    {cs.total > 0 ? `${cs.idealPct}%` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[var(--glass-hover)] py-1.5 px-1">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Перехлёст</div>
+                  <div className="text-[13px] font-bold tabular-nums">
+                    {cs.total > 0 ? `${cs.avgOverlapMs} мс` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[var(--glass-hover)] py-1.5 px-1">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Пауза A↔D</div>
+                  <div className="text-[13px] font-bold tabular-nums">
+                    {cs.avgGapMs > 0 ? `${cs.avgGapMs} мс` : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {cs.events && cs.events.length > 0 ? (
+                <div className="flex items-center justify-center gap-1 flex-wrap">
+                  {cs.events.slice(0, 4).map((ev, i) => (
+                    <span
+                      key={`${ev.dir}-${i}`}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums ${
+                        ev.kind === 'ideal'
+                          ? 'bg-[#34C759]/15 text-[#1e9e42] dark:text-[#4ade80]'
+                          : ev.kind === 'overlap'
+                          ? 'bg-[#FF3B30]/15 text-[#FF3B30]'
+                          : 'bg-[#FF9500]/16 text-[#c76a00] dark:text-[#fbbf24]'
+                      }`}
+                    >
+                      {ev.dir} {ev.ms}мс{ev.socd ? ' ⚡' : ''}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px] text-[var(--text-secondary)] text-center">
+                  Пострейфьтесь A и D здесь или в CS2 для замера в мс
+                </div>
+              )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* === 2. МАГНИТНЫЕ СВИТЧИ И RAPID TRIGGER === */}
+      {tab === 'rapidtrigger' && (
+        <div className="flex flex-col gap-4">
+          <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-4 stagger-reveal">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#34C759]/14 flex items-center justify-center shrink-0">
+                  <Gauge className="w-5 h-5 text-[#34C759]" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[15px] font-semibold">
+                      {device?.name || 'AJAZZ AK820 MAX ULTRA'} · Rapid Trigger
+                    </span>
+                    <GlassTooltip
+                      title="Как работает Rapid Trigger по 2.4 ГГц и кабелю"
+                      text="Магнитные датчики и Rapid Trigger хранятся во встроенной памяти самой клавиатуры — поэтому в игре они работают по радиоканалу 2.4 ГГц (1000 Гц) без кабеля! А провод USB-C нужен только на 1 минуту при изменении миллиметров через WebHID или для режима 8000 Гц."
+                    />
+                  </div>
+                  <div className="text-[12px] text-[var(--text-secondary)] flex items-center gap-2 mt-0.5 flex-wrap">
+                    <span>USB ID: {device?.vid || '0C45'}:{device?.pid || 'FEFC'}</span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      {device?.charging ? <Cable className="w-3.5 h-3.5 text-[#34C759]" /> : <Radio className="w-3.5 h-3.5 text-[#007AFF]" />}
+                      {device?.charging ? 'Кабель / Зарядка' : 'Радиоканал 2.4 ГГц'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => onOpenWebHid?.('https://ajazz.driveall.cn/')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--text-primary)] text-[var(--bg-base)] text-[12.5px] font-semibold ios-spring cursor-pointer"
+                >
+                  <Gauge className="w-3.5 h-3.5" />
+                  Настроить Rapid Trigger (WebHID)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenExternal?.('https://ajazz.driveall.cn/')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[12px] font-semibold ios-spring cursor-pointer"
+                  title="Открыть официальный WebHID-конфигуратор AJAZZ в Chrome / Edge"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#007AFF]" />
+                  В браузере
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#34C759]/10 px-4 py-3 text-[12px] text-[var(--text-secondary)] leading-relaxed">
+              <strong className="text-[var(--text-primary)]">Важно для безпровода:</strong> настроенные миллиметры <strong className="text-[var(--text-primary)]">Rapid Trigger</strong> сохраняются в чип самой клавиатуры и продолжают работать в CS2 по <strong className="text-[var(--text-primary)]">2.4 ГГц</strong> без кабеля. Кабель USB-C нужен только в момент правки миллиметров в WebHID-драйвере или для <strong className="text-[var(--text-primary)]">8000 Гц</strong>.
+            </div>
+
+            {/* Шпаргалка оптимальных значений для CS2 на магнитке */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-3 flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-[#007AFF]">Срабатывание (Actuation)</span>
+                <span className="text-[15px] font-bold tabular-nums">0.2 – 0.4 мм</span>
+                <span className="text-[11px] text-[var(--text-secondary)]">Для W / A / S / D; для Пробела и Shift ставь 0.8–1.2 мм, чтобы не мисскликать.</span>
+              </div>
+              <div className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-3 flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-[#34C759]">Rapid Trigger (Сброс)</span>
+                <span className="text-[15px] font-bold tabular-nums">0.15 – 0.25 мм</span>
+                <span className="text-[11px] text-[var(--text-secondary)]">Мгновенный сброс при движении пальца вверх — 100% легально для VAC и Premier.</span>
+              </div>
+              <div className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-3 flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-[#AF52DE]">Режимы CS2 / FACEIT</span>
+                <span className="text-[15px] font-bold tabular-nums">RT + SOCD</span>
+                <span className="text-[11px] text-[var(--text-secondary)]">В Premier держи только Rapid Trigger; на FACEIT можно дополнительно включить Snap Tap.</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-2 stagger-reveal" style={{ animationDelay: '45ms' }}>
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[14.5px] font-semibold">Чистый ввод Windows (под 1K–8K Hz и CS2)</span>
+                <GlassTooltip
+                  title="Защита от системных сбоев"
+                  text="Отключает встроенные функции Windows StickyKeys, FilterKeys и ToggleKeys — случайное нажатие Shift 5 раз больше не прервёт раунд."
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('keys')}
+                className="px-3 py-1 rounded-full liquid-pill hover:bg-[var(--glass-hover)] text-[11.5px] font-semibold ios-spring cursor-pointer"
+              >
+                Отклик и NKRO →
+              </button>
+            </div>
+            <AppleSwitch
+              checked={Boolean(keyboardSystem.accessibilityDisabled)}
+              onChange={(v) => onSetKeyboardSystem({ accessibilityDisabled: v })}
+              label="Отключить залипание клавиш и окно 5× Shift (Sticky / FilterKeys)"
+            />
           </div>
         </div>
       )}
