@@ -148,6 +148,7 @@ export default function App() {
     eveningReminderThreshold: 25,
     eveningReminderDeferInGame: true,
     gamepadVibrationAlerts: true,
+    autoDiscoverAdd: true,
     pollIntervalSec: 8,
   });
 
@@ -752,6 +753,7 @@ export default function App() {
                 onSetAudio={handleSetAudio}
                 onSetAppAudio={handleSetAppAudio}
                 onUpdateConfig={handleUpdateConfig}
+                onSwitchPlayback={() => window.deviceHub?.switchPlayback?.()}
               />
             )}
             {activeDevice.kind === 'mouse' && (

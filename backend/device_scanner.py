@@ -71,6 +71,8 @@ BRAND_BY_VID = {
     0x2B54: "Akko",
     0x31E3: "Wooting",
     0x195D: "Irocks",
+    0x3142: "FIFINE",
+    0x3837: "MCHOSE",
     0x04B4: "Flydigi",
     0x3669: "Flydigi",
     0x2F24: "Flydigi",
@@ -79,40 +81,55 @@ BRAND_BY_VID = {
 # База точных моделей (VID, PID) -> (id, красивое название, тип, бренд)
 KNOWN_MODELS_BY_VIDPID = {
     (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset", "MCHOSE"),
+    (0x3837, 0x6045): ("mchose_x9", "MCHOSE X9", "headset", "MCHOSE"),
+    (0x3142, 0x00C3): ("fifine_ht6", "FIFINE HT6 Wireless", "headset", "FIFINE"),
     (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse", "Attack Shark"),
     (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard", "AJAZZ"),
-    # Sony DualSense / DualShock
+    # Sony DualSense / DualShock / PULSE 3D
     (0x054C, 0x0CE6): ("sony_dualsense", "Sony DualSense", "gamepad", "Sony"),
     (0x054C, 0x0DF2): ("sony_dualsense_edge", "Sony DualSense Edge", "gamepad", "Sony"),
     (0x054C, 0x09CC): ("sony_dualshock4", "Sony DualShock 4", "gamepad", "Sony"),
     (0x054C, 0x05C4): ("sony_dualshock4_v1", "Sony DualShock 4", "gamepad", "Sony"),
+    (0x054C, 0x0D5E): ("sony_pulse_3d", "Sony PULSE 3D", "headset", "Sony"),
     # Microsoft Xbox
     (0x045E, 0x0B12): ("xbox_series", "Xbox Wireless Controller", "gamepad", "Microsoft"),
     (0x045E, 0x0B13): ("xbox_series_ble", "Xbox Wireless Controller", "gamepad", "Microsoft"),
     (0x045E, 0x02EA): ("xbox_one_s", "Xbox One Controller", "gamepad", "Microsoft"),
     (0x045E, 0x0B00): ("xbox_elite_2", "Xbox Elite Series 2", "gamepad", "Microsoft"),
     (0x045E, 0x02FE): ("xbox_wireless_adapter", "Xbox Wireless Adapter", "gamepad", "Microsoft"),
-    # Популярные модели Wooting / Razer / SteelSeries / HyperX / Logitech / VXE
+    # Популярные модели Wooting / Razer / SteelSeries / HyperX / Logitech / Corsair / ASUS / EGG
     (0x31E3, 0x1210): ("wooting_60he", "Wooting 60HE", "keyboard", "Wooting"),
     (0x31E3, 0x1220): ("wooting_60he_plus", "Wooting 60HE+", "keyboard", "Wooting"),
     (0x31E3, 0x1310): ("wooting_80he", "Wooting 80HE", "keyboard", "Wooting"),
     (0x046D, 0xC094): ("logitech_gpx", "Logitech G Pro X Superlight", "mouse", "Logitech"),
     (0x046D, 0xC09B): ("logitech_gpx2", "Logitech G Pro X Superlight 2", "mouse", "Logitech"),
     (0x046D, 0xC547): ("logitech_lightspeed", "Logitech Lightspeed", "mouse", "Logitech"),
+    (0x046D, 0x0AC4): ("logitech_g535", "Logitech G535", "headset", "Logitech"),
+    (0x046D, 0x0AF7): ("logitech_gpro_x2", "Logitech G Pro X 2 Lightspeed", "headset", "Logitech"),
     (0x1532, 0x00B7): ("razer_dav3_pro", "Razer DeathAdder V3 Pro", "mouse", "Razer"),
     (0x1532, 0x00A6): ("razer_viper_v2_pro", "Razer Viper V2 Pro", "mouse", "Razer"),
     (0x1532, 0x00C1): ("razer_viper_v3_pro", "Razer Viper V3 Pro", "mouse", "Razer"),
     (0x1532, 0x0555): ("razer_blackshark_v2_pro", "Razer BlackShark V2 Pro", "headset", "Razer"),
     (0x1038, 0x12AD): ("steelseries_arctis_7", "SteelSeries Arctis 7", "headset", "SteelSeries"),
     (0x1038, 0x12E0): ("steelseries_nova_7", "SteelSeries Arctis Nova 7", "headset", "SteelSeries"),
+    (0x1038, 0x22A1): ("steelseries_nova_7_26", "SteelSeries Arctis Nova 7", "headset", "SteelSeries"),
+    (0x1038, 0x227E): ("steelseries_nova_7_gen2", "SteelSeries Arctis Nova 7 Gen 2", "headset", "SteelSeries"),
     (0x0951, 0x1718): ("hyperx_cloud_2_wl", "HyperX Cloud II Wireless", "headset", "HyperX"),
     (0x03F0, 0x098D): ("hyperx_cloud_alpha_wl", "HyperX Cloud Alpha Wireless", "headset", "HyperX"),
     (0x03F0, 0x0D93): ("hyperx_cloud_3_wl", "HyperX Cloud III Wireless", "headset", "HyperX"),
+    (0x1B1C, 0x0A4F): ("corsair_hs70_pro", "Corsair HS70 Pro Wireless", "headset", "Corsair"),
+    (0x1B1C, 0x2A08): ("corsair_void_v2", "Corsair Void Wireless V2", "headset", "Corsair"),
+    (0x1B1C, 0x0A97): ("corsair_hs80_max", "Corsair HS80 Max Wireless", "headset", "Corsair"),
+    (0x0B05, 0x1B84): ("asus_rog_pelta", "ASUS ROG Pelta", "headset", "ASUS ROG"),
+    (0x0B05, 0x18D6): ("asus_rog_strix_go", "ASUS ROG Strix Go 2.4", "headset", "ASUS ROG"),
+    (0x3367, 0x1970): ("egg_op1w_4k", "Endgame Gear 4K", "mouse", "Endgame Gear"),
     (0x3554, 0xF58E): ("vxe_r1_pro", "VXE R1 Pro", "mouse", "VGN / VXE"),
 }
 
 KNOWN_BATTERY_DRIVERS = {
     (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset"),
+    (0x3837, 0x6045): ("mchose_x9", "MCHOSE X9", "headset"),
+    (0x3142, 0x00C3): ("fifine_ht6", "FIFINE HT6 Wireless", "headset"),
     (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse"),
     (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard"),
 }
@@ -123,7 +140,7 @@ BUILTIN_ASSETS_BY_VIDPID = {
     ("0C45", "FEFC"): "./assets/ajazz_ak820_max.png",
 }
 
-BATTERY_SUPPORTED_VIDS = {0x046D, 0x1532, 0x1038, 0x0951, 0x03F0, 0x054C, 0x045E, 0x3554, 0x373B, 0x25A7, 0x04B4, 0x3669, 0x2F24}
+BATTERY_SUPPORTED_VIDS = {0x046D, 0x1532, 0x1038, 0x0951, 0x03F0, 0x054C, 0x045E, 0x3554, 0x373B, 0x25A7, 0x1B1C, 0x3142, 0x3837, 0x04B4, 0x3669, 0x2F24}
 
 
 def _guess_kind(usages: set, name: str) -> str:
@@ -276,8 +293,96 @@ def scan_connected_hid_devices(native_extra_items: list = None, bt_items: list =
             "transport": "Bluetooth",
         })
 
+    # Добавляем подключённые USB/Wireless аудио-гарнитуры Windows (даже если донгл без HID)
+    seen_vp = {(it["vid"], it["pid"]) for it in items}
+    for aud in (scan_usb_audio_devices() or []):
+        vp = (aud["vid"], aud["pid"])
+        if vp in seen_vp or aud["id"] in seen_ids:
+            continue
+        seen_vp.add(vp)
+        seen_ids.add(aud["id"])
+        items.append(aud)
+
     items.sort(key=lambda x: (not x["batterySupported"], x["name"].lower()))
     return items
+
+
+def scan_usb_audio_devices() -> list:
+    """
+    Сканирует активные USB / 2.4 ГГц аудио-устройства воспроизведения Windows (Plug & Play),
+    чтобы определять любые беспроводные гарнитуры, даже если их донгл не отдаёт HID-интерфейс.
+    """
+    out = []
+    try:
+        import winreg
+        # Быстрое чтение PnP аудио-эндпоинтов с USB VID/PID без тяжёлого COM
+        mm_root = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
+        seen = set()
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, mm_root, 0, winreg.KEY_READ) as root:
+            i = 0
+            while True:
+                try:
+                    sub_id = winreg.EnumKey(root, i)
+                    i += 1
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(root, sub_id, 0, winreg.KEY_READ) as k:
+                        state, _ = winreg.QueryValueEx(k, "DeviceState")
+                        if int(state) != 1:  # DEVICE_STATE_ACTIVE
+                            continue
+                    with winreg.OpenKey(root, rf"{sub_id}\Properties", 0, winreg.KEY_READ) as pk:
+                        iface = ""
+                        friendly = ""
+                        dev_desc = ""
+                        for prop_name in ("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", "{a45c254e-df1c-4efd-8020-67d146a850e0},14"):
+                            try:
+                                v, _ = winreg.QueryValueEx(pk, prop_name)
+                                if "usb" in str(v).lower():
+                                    iface = str(v)
+                                    break
+                            except Exception:
+                                pass
+                        if not iface:
+                            continue
+                        m = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", iface)
+                        if not m:
+                            continue
+                        vid = int(m.group(1), 16)
+                        pid = int(m.group(2), 16)
+                        if vid in IGNORED_VIDS or (vid, pid) in seen:
+                            continue
+                        seen.add((vid, pid))
+                        try:
+                            friendly, _ = winreg.QueryValueEx(pk, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")
+                        except Exception:
+                            pass
+                        try:
+                            dev_desc, _ = winreg.QueryValueEx(pk, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")
+                        except Exception:
+                            pass
+                        raw_name = str(friendly or dev_desc or f"USB Headset ({vid:04X}:{pid:04X})").strip()
+                        low = raw_name.lower()
+                        # Отсекаем мониторы / HDMI / колонки Realtek
+                        if any(skip in low for skip in ("hdmi", "displayport", "nvidia", "amd", "realtek(r)", "high definition audio")):
+                            continue
+                        brand = _detect_brand(vid, raw_name, raw_name)
+                        out.append({
+                            "id": f"audio_{vid:04x}_{pid:04x}",
+                            "vid": f"{vid:04X}",
+                            "pid": f"{pid:04X}",
+                            "name": _build_nice_name(vid, pid, brand, raw_name),
+                            "brand": brand,
+                            "manufacturer": brand or "USB Audio",
+                            "kind": "headset",
+                            "batterySupported": vid in BATTERY_SUPPORTED_VIDS,
+                            "transport": "USB Audio / 2.4GHz",
+                        })
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return out
 
 
 def collect_hid_diagnostics(bt_items: list = None) -> str:

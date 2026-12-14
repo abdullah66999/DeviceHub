@@ -43,7 +43,7 @@ export function SettingsModal({
       aria-label="Настройки"
     >
       <div
-        className="liquid-glass-strong rounded-[30px] w-full max-w-xl max-h-[92vh] soft-scroll p-5 flex flex-col gap-3 stagger-reveal"
+        className="liquid-glass-strong rounded-[30px] w-full max-w-xl max-h-[92vh] soft-scroll p-4 flex flex-col gap-2.5 stagger-reveal"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -128,9 +128,14 @@ export function SettingsModal({
             label="Вибрация геймпада при разряде"
           />
           <AppleSwitch
+            checked={config.autoDiscoverAdd !== false}
+            onChange={(v) => onUpdateConfig({ autoDiscoverAdd: v })}
+            label="Plug & Play авто-добавление устройств"
+          />
+          <AppleSwitch
             checked={Boolean(config.eveningReminderEnabled)}
             onChange={(v) => onUpdateConfig({ eveningReminderEnabled: v })}
-            label="Вечернее напоминание о зарядке (ждёт выхода из CS2)"
+            label="Вечернее напоминание (ждёт CS2)"
           />
         </div>
 
@@ -176,43 +181,45 @@ export function SettingsModal({
           </div>
         )}
 
-        {config.lowBatteryAlerts && (
-          <div className="px-4 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-between gap-3">
-            <span className="text-[13px] font-medium">Порог</span>
-            <div className="flex items-center gap-3 flex-1 max-w-48">
-              <LiquidSlider
-                value={config.lowBatteryThreshold}
-                min={10}
-                max={40}
-                step={5}
-                accent="blue"
-                label="Порог уведомления"
-                valueText={`${config.lowBatteryThreshold}%`}
-                onChange={(v) => onUpdateConfig({ lowBatteryThreshold: v })}
-              />
-              <span className="text-[13px] font-semibold tabular-nums w-9 text-right">
-                {config.lowBatteryThreshold}%
-              </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {config.lowBatteryAlerts && (
+            <div className="px-3.5 py-2 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-medium shrink-0">Порог</span>
+              <div className="flex items-center gap-2 flex-1">
+                <LiquidSlider
+                  value={config.lowBatteryThreshold}
+                  min={10}
+                  max={40}
+                  step={5}
+                  accent="blue"
+                  label="Порог уведомления"
+                  valueText={`${config.lowBatteryThreshold}%`}
+                  onChange={(v) => onUpdateConfig({ lowBatteryThreshold: v })}
+                />
+                <span className="text-[12.5px] font-semibold tabular-nums w-8 text-right">
+                  {config.lowBatteryThreshold}%
+                </span>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="px-4 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-between gap-3">
-          <span className="text-[13px] font-medium">Интервал опроса</span>
-          <div className="flex items-center gap-1.5">
-            {[5, 8, 15, 30].map((sec) => (
-              <button
-                key={sec}
-                onClick={() => onUpdateConfig({ pollIntervalSec: sec })}
-                className={`px-2.5 py-1 rounded-lg text-[12px] font-medium ios-spring cursor-pointer ${
-                  config.pollIntervalSec === sec
-                    ? 'bg-[var(--text-primary)] text-[var(--bg-base)]'
-                    : 'bg-[var(--glass-pill)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {sec}с
-              </button>
-            ))}
+          <div className={`px-3.5 py-2 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-between gap-2 ${!config.lowBatteryAlerts ? 'sm:col-span-2' : ''}`}>
+            <span className="text-[12.5px] font-medium shrink-0">Опрос</span>
+            <div className="flex items-center gap-1">
+              {[5, 8, 15, 30].map((sec) => (
+                <button
+                  key={sec}
+                  onClick={() => onUpdateConfig({ pollIntervalSec: sec })}
+                  className={`px-2 py-0.5 rounded-lg text-[11.5px] font-medium ios-spring cursor-pointer ${
+                    config.pollIntervalSec === sec
+                      ? 'bg-[var(--text-primary)] text-[var(--bg-base)]'
+                      : 'bg-[var(--glass-pill)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {sec}с
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

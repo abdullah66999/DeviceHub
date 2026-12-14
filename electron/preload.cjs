@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('deviceHub', {
 
   setConfig: (config) => ipcRenderer.send('daemon:command', { action: 'set_config', config }),
   setAudio: (payload) => ipcRenderer.send('daemon:command', { action: 'set_audio', ...payload }),
+  switchPlayback: () => ipcRenderer.send('daemon:command', { action: 'switch_playback' }),
   setAppAudio: (payload) => ipcRenderer.send('daemon:command', { action: 'set_app_audio', ...payload }),
   setMouseSystem: (payload) => ipcRenderer.send('daemon:command', { action: 'set_mouse_system', ...payload }),
   setKeyboardSystem: (payload) => ipcRenderer.send('daemon:command', { action: 'set_keyboard_system', ...payload }),

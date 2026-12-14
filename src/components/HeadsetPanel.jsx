@@ -10,6 +10,7 @@ import {
   Sliders,
   RotateCcw,
   AppWindow,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { LiquidSlider } from './LiquidSlider.jsx';
 import { AppleSwitch } from './AppleSwitch.jsx';
@@ -60,7 +61,7 @@ function cleanAudioLabel(raw) {
     .trim();
 }
 
-export function HeadsetPanel({ audio, config, onSetAudio, onSetAppAudio, onUpdateConfig }) {
+export function HeadsetPanel({ audio, config, onSetAudio, onSetAppAudio, onUpdateConfig, onSwitchPlayback }) {
   const [tab, setTab] = useState('standard');
   const [activeChannel, setActiveChannel] = useState(null);
   const [isTestingAll, setIsTestingAll] = useState(false);
@@ -319,6 +320,45 @@ export function HeadsetPanel({ audio, config, onSetAudio, onSetAppAudio, onUpdat
       {/* === 1. СТАНДАРТ === */}
       {tab === 'standard' && (
         <div className="flex flex-col gap-4">
+          {Array.isArray(audio.playbackDevices) && audio.playbackDevices.length > 0 && (
+            <div className="liquid-glass rounded-3xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 stagger-reveal">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-center text-[#007AFF] shrink-0">
+                  <ArrowLeftRight className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[13.5px] font-semibold">Вывод звука</span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--glass-pill)] text-[10px] font-semibold text-[var(--text-secondary)]">
+                      Ctrl+Shift+F10
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    Мгновенное переключение между наушниками и динамиками
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="min-w-[200px]">
+                  <GlassSelect
+                    value={audio.defaultPlaybackId || audio.playbackDevices[0]?.id || ''}
+                    onChange={(val) => onSetAudio({ defaultPlaybackId: val, sync: true })}
+                    options={audio.playbackDevices.map((d) => ({ value: d.id, label: d.name }))}
+                  />
+                </div>
+                {audio.playbackDevices.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => (onSwitchPlayback ? onSwitchPlayback() : onSetAudio({ defaultPlaybackId: audio.playbackDevices.find((d) => d.id !== audio.defaultPlaybackId)?.id, sync: true }))}
+                    className="h-9 px-3 rounded-2xl bg-[var(--glass-pill)] hover:bg-[var(--glass-subtle)] text-[12px] font-semibold text-[var(--text-primary)] ios-spring cursor-pointer"
+                  >
+                    Следующий
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-4 stagger-reveal">
               <div className="flex items-center justify-between gap-2">
@@ -393,41 +433,55 @@ export function HeadsetPanel({ audio, config, onSetAudio, onSetAppAudio, onUpdat
             </div>
           </div>
 
-          {sessions.length > 0 && (
-            <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-3 stagger-reveal" style={{ animationDelay: '70ms' }}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <AppWindow className="w-4 h-4 text-[var(--text-secondary)]" />
-                  <span className="text-[14px] font-semibold">Громкость программ</span>
+          {sessions.length > 0 && (() => {
+            const hasMutedApps = sessions.some((s) => s.muted);
+            return (
+              <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-3 stagger-reveal" style={{ animationDelay: '70ms' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AppWindow className="w-4 h-4 text-[var(--text-secondary)]" />
+                    <span className="text-[14px] font-semibold">Громкость программ</span>
+                    <span className="text-[11.5px] text-[var(--text-tertiary)] tabular-nums">({sessions.length})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSetAudio({ muteOtherApps: !hasMutedApps, sync: true })}
+                    className={`h-7 px-3 rounded-full text-[11.5px] font-semibold ios-spring cursor-pointer ${
+                      hasMutedApps
+                        ? 'bg-[#34C759]/16 text-[#34C759]'
+                        : 'bg-[var(--glass-pill)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {hasMutedApps ? 'Вернуть звук всем' : 'Приглушить фон'}
+                  </button>
                 </div>
-                <span className="text-[12px] text-[var(--text-tertiary)] tabular-nums">{sessions.length}</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {sessions.map((s) => {
-                  const vol = localSessions[s.process] ?? s.volume;
-                  return (
-                    <div key={s.process} className="px-3.5 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex items-center gap-3">
-                      <button
-                        onClick={() => onSetAppAudio({ process: s.process, muted: !s.muted, sync: true })}
-                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ios-spring cursor-pointer ${
-                          s.muted ? 'bg-[#FF3B30]/16 text-[#FF3B30]' : 'bg-[var(--glass-pill)] text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {s.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                      </button>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex justify-between text-[12.5px] mb-0.5">
-                          <span className="font-medium truncate">{s.label}</span>
-                          <span className="tabular-nums text-[var(--text-secondary)]">{vol}%</span>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {sessions.map((s) => {
+                    const vol = localSessions[s.process] ?? s.volume;
+                    return (
+                      <div key={s.process} className="px-3.5 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex items-center gap-3">
+                        <button
+                          onClick={() => onSetAppAudio({ process: s.process, muted: !s.muted, sync: true })}
+                          className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ios-spring cursor-pointer ${
+                            s.muted ? 'bg-[#FF3B30]/16 text-[#FF3B30]' : 'bg-[var(--glass-pill)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {s.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        </button>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex justify-between text-[12.5px] mb-0.5">
+                            <span className="font-medium truncate">{s.label}</span>
+                            <span className="tabular-nums text-[var(--text-secondary)]">{vol}%</span>
+                          </div>
+                          <LiquidSlider value={vol} min={0} max={100} accent="blue" label={s.label} valueText={`${vol}%`} onChange={(v) => handleSessionVolume(s.process, v)} />
                         </div>
-                        <LiquidSlider value={vol} min={0} max={100} accent="blue" label={s.label} valueText={`${vol}%`} onChange={(v) => handleSessionVolume(s.process, v)} />
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 

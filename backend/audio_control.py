@@ -7,7 +7,8 @@
 import ctypes
 import winreg
 import comtypes
-from comtypes import CLSCTX_ALL
+from ctypes import wintypes
+from comtypes import CLSCTX_ALL, COMMETHOD, GUID, HRESULT
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, ISimpleAudioVolume, EDataFlow, ERole
 
 # Игнорируем служебные фоновые процессы в микшере, чтобы не захламлять интерфейс
@@ -22,6 +23,27 @@ IGNORED_AUDIO_PROCS = {
     "searchhost.exe",
     "systemsettings.exe",
 }
+
+# COM-интерфейс Windows IPolicyConfig (аналог SoundSwitch) для мгновенного переключения вывода звука
+CLSID_POLICY_CONFIG = GUID("{870af99c-171d-4f9e-af0d-e63df40c2bc9}")
+
+
+class IPolicyConfig(comtypes.IUnknown):
+    _iid_ = GUID("{f8679f50-850a-41cf-9c72-430f290290c8}")
+    _methods_ = [
+        COMMETHOD([], HRESULT, "GetMixFormat", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "ppFormat")),
+        COMMETHOD([], HRESULT, "GetDeviceFormat", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_int, "bDefault"), (["in"], ctypes.c_void_p, "ppFormat")),
+        COMMETHOD([], HRESULT, "ResetDeviceFormat", (["in"], wintypes.LPCWSTR, "wszDeviceId")),
+        COMMETHOD([], HRESULT, "SetDeviceFormat", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "pEndpointFormat"), (["in"], ctypes.c_void_p, "mixFormat")),
+        COMMETHOD([], HRESULT, "GetProcessingPeriod", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_int, "bDefault"), (["in"], ctypes.c_void_p, "pmftDefaultPeriod"), (["in"], ctypes.c_void_p, "pmftMinimumPeriod")),
+        COMMETHOD([], HRESULT, "SetProcessingPeriod", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "pmftPeriod")),
+        COMMETHOD([], HRESULT, "GetShareMode", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "pMode")),
+        COMMETHOD([], HRESULT, "SetShareMode", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "mode")),
+        COMMETHOD([], HRESULT, "GetPropertyValue", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "key"), (["in"], ctypes.c_void_p, "pv")),
+        COMMETHOD([], HRESULT, "SetPropertyValue", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_void_p, "key"), (["in"], ctypes.c_void_p, "pv")),
+        COMMETHOD([], HRESULT, "SetDefaultEndpoint", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_int, "role")),
+        COMMETHOD([], HRESULT, "SetEndpointVisibility", (["in"], wintypes.LPCWSTR, "wszDeviceId"), (["in"], ctypes.c_int, "bVisible")),
+    ]
 
 
 def _find_endpoint(data_flow, keyword="MCHOSE"):
@@ -81,6 +103,8 @@ class SystemControl:
                 mic_vol = round(vol.GetMasterVolumeLevelScalar() * 100)
                 mic_mute = bool(vol.GetMute())
 
+            playback_devs, default_pb_id = self._list_playback_devices()
+
             return {
                 "speakerVolume": spk_vol,
                 "speakerMuted": spk_mute,
@@ -91,6 +115,8 @@ class SystemControl:
                 "micMuted": mic_mute,
                 "micName": mic_name,
                 "micIsMchose": mic_mchose,
+                "playbackDevices": playback_devs,
+                "defaultPlaybackId": default_pb_id,
                 "sessions": self._list_audio_sessions(),
             }
         except Exception as e:
@@ -104,9 +130,79 @@ class SystemControl:
                 "micMuted": False,
                 "micName": "Недоступно",
                 "micIsMchose": False,
+                "playbackDevices": [],
+                "defaultPlaybackId": None,
                 "sessions": [],
                 "error": str(e),
             }
+        finally:
+            comtypes.CoUninitialize()
+
+    @staticmethod
+    def _list_playback_devices() -> tuple:
+        devices = []
+        default_id = None
+        try:
+            enumerator = AudioUtilities.GetDeviceEnumerator()
+            try:
+                def_dev = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender.value, ERole.eMultimedia.value)
+                default_id = def_dev.GetId()
+            except Exception:
+                default_id = None
+            collection = enumerator.EnumAudioEndpoints(EDataFlow.eRender.value, 1)
+            count = collection.GetCount()
+            for i in range(count):
+                dev = collection.Item(i)
+                dev_id = dev.GetId()
+                wrapped = AudioUtilities.CreateDevice(dev)
+                name = (wrapped.FriendlyName or f"Вывод #{i + 1}").strip()
+                devices.append({
+                    "id": dev_id,
+                    "name": name,
+                    "isDefault": bool(default_id and dev_id == default_id),
+                })
+        except Exception:
+            pass
+        return devices, default_id
+
+    def list_playback_devices(self) -> list:
+        comtypes.CoInitialize()
+        try:
+            devs, _ = self._list_playback_devices()
+            return devs
+        finally:
+            comtypes.CoUninitialize()
+
+    def set_default_playback_device(self, device_id: str) -> dict:
+        if not device_id:
+            return {"ok": False, "error": "empty_id"}
+        comtypes.CoInitialize()
+        try:
+            policy = comtypes.CoCreateInstance(CLSID_POLICY_CONFIG, interface=IPolicyConfig, clsctx=CLSCTX_ALL)
+            for role in (ERole.eConsole.value, ERole.eMultimedia.value, ERole.eCommunications.value):
+                policy.SetDefaultEndpoint(device_id, role)
+            devs, _ = self._list_playback_devices()
+            matched = next((d for d in devs if d["id"] == device_id), None)
+            return {"ok": True, "id": device_id, "name": matched["name"] if matched else "Аудиовывод"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            comtypes.CoUninitialize()
+
+    def cycle_playback_device(self) -> dict:
+        comtypes.CoInitialize()
+        try:
+            devs, def_id = self._list_playback_devices()
+            if len(devs) < 2:
+                return {"ok": False, "reason": "single_device", "devices": devs}
+            cur_idx = next((i for i, d in enumerate(devs) if d["id"] == def_id), 0)
+            nxt = devs[(cur_idx + 1) % len(devs)]
+            policy = comtypes.CoCreateInstance(CLSID_POLICY_CONFIG, interface=IPolicyConfig, clsctx=CLSCTX_ALL)
+            for role in (ERole.eConsole.value, ERole.eMultimedia.value, ERole.eCommunications.value):
+                policy.SetDefaultEndpoint(nxt["id"], role)
+            return {"ok": True, "id": nxt["id"], "name": nxt["name"]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
         finally:
             comtypes.CoUninitialize()
 
@@ -133,7 +229,7 @@ class SystemControl:
         except Exception:
             pass
         result.sort(key=lambda x: x["label"].lower())
-        return result[:6]
+        return result[:12]
 
     def set_speaker_volume(self, percent: int):
         comtypes.CoInitialize()
@@ -202,6 +298,27 @@ class SystemControl:
                         simple.SetMasterVolume(max(0, min(100, int(volume))) / 100.0, None)
                     if muted is not None:
                         simple.SetMute(1 if muted else 0, None)
+        except Exception:
+            pass
+        finally:
+            comtypes.CoUninitialize()
+
+    def set_mute_other_apps(self, unmute_all: bool = False):
+        """Приглушает фоновые программы (оставляя игры и голосовой чат), либо возвращает звук всем."""
+        KEEP_PROCS = ("cs2.exe", "valorant", "r5apex", "dota2", "tslgame", "fc26", "fortnite", "gta5", "rustclient", "discord.exe", "telegram.exe", "ts3client", "teamspeak")
+        comtypes.CoInitialize()
+        try:
+            for s in AudioUtilities.GetAllSessions():
+                if not s.Process:
+                    continue
+                low = s.Process.name().lower()
+                if low in IGNORED_AUDIO_PROCS:
+                    continue
+                simple = s._ctl.QueryInterface(ISimpleAudioVolume)
+                if unmute_all:
+                    simple.SetMute(0, None)
+                elif not any(k in low for k in KEEP_PROCS):
+                    simple.SetMute(1, None)
         except Exception:
             pass
         finally:

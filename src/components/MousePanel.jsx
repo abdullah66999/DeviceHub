@@ -166,8 +166,8 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
 
       {/* === 2. SNIPER SHIFT + КАЛЬКУЛЯТОР eDPI === */}
       {tab === 'sniper' && (
-        <div className="flex flex-col gap-4">
-          <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-3 stagger-reveal">
+        <div className="flex flex-col gap-3">
+          <div className="liquid-glass rounded-3xl p-4 flex flex-col gap-2 stagger-reveal">
             <div className="flex items-center gap-2">
               <Target className="w-4 h-4 text-[#007AFF]" />
               <span className="text-[14.5px] font-semibold">Sniper Shift (DPI Clutch)</span>
@@ -183,15 +183,15 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
               label="Активировать при удержании клавиши"
             />
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-[var(--text-secondary)] px-1">Клавиша удержания</span>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div className="flex flex-col gap-1">
+                <span className="text-[11.5px] text-[var(--text-secondary)] px-1">Клавиша удержания</span>
                 <div className="grid grid-cols-2 gap-1.5">
                   {SNIPER_KEYS.map((k) => (
                     <button
                       key={k.id}
                       onClick={() => onUpdateConfig({ sniperKey: k.id })}
-                      className={`py-2 px-2.5 rounded-xl text-[12px] font-medium ios-spring cursor-pointer ${
+                      className={`py-1.5 px-2.5 rounded-xl text-[12px] font-medium ios-spring cursor-pointer ${
                         (config.sniperKey || 'lalt') === k.id
                           ? 'bg-[var(--text-primary)] text-[var(--bg-base)]'
                           : 'bg-[var(--glass-subtle)] text-[var(--text-primary)] hover:bg-[var(--glass-hover)]'
@@ -203,8 +203,8 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
                 </div>
               </div>
 
-              <div className="px-3.5 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex flex-col justify-center gap-1.5">
-                <div className="flex justify-between text-[12.5px]">
+              <div className="px-3.5 py-2 rounded-2xl bg-[var(--glass-subtle)] flex flex-col justify-center gap-1">
+                <div className="flex justify-between text-[12px]">
                   <span className="font-medium">Скорость в прицеле</span>
                   <span className="font-semibold tabular-nums">{config.sniperSpeed ?? 4} / 20</span>
                 </div>
@@ -225,7 +225,7 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
             />
           </div>
 
-          <div className="liquid-glass rounded-3xl p-5 flex flex-col gap-4 stagger-reveal" style={{ animationDelay: '45ms' }}>
+          <div className="liquid-glass rounded-3xl p-4 flex flex-col gap-2.5 stagger-reveal" style={{ animationDelay: '45ms' }}>
             <div className="flex items-center gap-2">
               <Crosshair className="w-4 h-4 text-[#007AFF]" />
               <span className="text-[14.5px] font-semibold">Калькулятор eDPI</span>
@@ -280,17 +280,30 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-2xl bg-[var(--glass-subtle)] p-4">
-                <div className="text-[11.5px] text-[var(--text-secondary)]">eDPI</div>
-                <div className="text-[26px] font-bold tracking-tight tabular-nums leading-tight mt-0.5">{edpi}</div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-2.5">
+                <div className="text-[11px] text-[var(--text-secondary)]">eDPI (CS2)</div>
+                <div className="text-[21px] font-bold tracking-tight tabular-nums leading-tight mt-0.5">{edpi}</div>
               </div>
-              <div className="rounded-2xl bg-[var(--glass-subtle)] p-4">
-                <div className="text-[11.5px] text-[var(--text-secondary)]">Оборот 360°</div>
-                <div className="text-[26px] font-bold tracking-tight tabular-nums leading-tight mt-0.5">
-                  {cm360} <span className="text-[13px] font-medium text-[var(--text-secondary)]">см</span>
+              <div className="rounded-2xl bg-[var(--glass-subtle)] px-3.5 py-2.5">
+                <div className="text-[11px] text-[var(--text-secondary)]">Оборот 360°</div>
+                <div className="text-[21px] font-bold tracking-tight tabular-nums leading-tight mt-0.5">
+                  {cm360} <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">см</span>
                 </div>
               </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { game: 'Valorant', val: (sens / 3.181818).toFixed(2) },
+                { game: 'Apex Legends', val: sens.toFixed(2) },
+                { game: 'Overwatch 2', val: (sens * 3.333333).toFixed(2) },
+              ].map((g) => (
+                <div key={g.game} className="rounded-2xl bg-[var(--glass-subtle)] px-3 py-2 flex flex-col">
+                  <span className="text-[10.5px] text-[var(--text-tertiary)] truncate">{g.game}</span>
+                  <span className="text-[14px] font-semibold tabular-nums mt-0.5">{g.val}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -329,6 +342,32 @@ export function MousePanel({ device, mouseSystem, config, onSetMouseSystem, onUp
                 <div className="text-[18px] font-semibold text-[#34C759] tabular-nums">{peakHz} Гц</div>
               </div>
             </div>
+
+            {(() => {
+              const valid = hzHistory.filter((v) => v > 0);
+              if (valid.length < 3) {
+                return (
+                  <div className="text-[11px] text-[var(--text-tertiary)]">
+                    Поводи мышкой по кругу 1–2 секунды для замера стабильности сенсора
+                  </div>
+                );
+              }
+              const avgHz = Math.round(valid.reduce((s, v) => s + v, 0) / valid.length);
+              const jitterHz = Math.round(Math.max(...valid.map((v) => Math.abs(v - avgHz))));
+              const stable = jitterHz <= Math.max(40, avgHz * 0.12);
+              return (
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <span className="text-[var(--text-secondary)] tabular-nums">
+                    Среднее: <strong className="text-[var(--text-primary)]">{avgHz} Гц</strong>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full font-semibold tabular-nums ${
+                    stable ? 'bg-[#34C759]/14 text-[#34C759]' : 'bg-[#FF9F0A]/14 text-[#FF9F0A]'
+                  }`}>
+                    Разброс ±{jitterHz} Гц
+                  </span>
+                </div>
+              );
+            })()}
 
             <div className="h-12 flex items-end gap-1 pt-2">
               {Array.from({ length: 28 }).map((_, i) => {

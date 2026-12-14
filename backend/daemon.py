@@ -36,6 +36,7 @@ from hid_devices import (
     HyperXHidDriver,
     Compx24GDriver,
     GamepadDriver,
+    ExtendedHeadsetsDriver,
 )
 from audio_control import SystemControl
 from input_engine import InputEngine
@@ -85,6 +86,8 @@ DEFAULT_CONFIG = {
     "eveningReminderThreshold": 25,
     "eveningReminderDeferInGame": True,
     "gamepadVibrationAlerts": True,
+    "autoDiscoverAdd": True,
+    "ignoredDeviceIds": [],
     "pollIntervalSec": 8,
     "cachedBattery": {},
     "userDevices": DEFAULT_USER_DEVICES,
@@ -119,6 +122,7 @@ class DeviceHubDaemon:
         self.hyperx = HyperXHidDriver()
         self.compx = Compx24GDriver()
         self.gamepad = GamepadDriver()
+        self.ext_headsets = ExtendedHeadsetsDriver()
         self.bt = BluetoothBatteryScanner()
 
         self._extra_states = {}
@@ -132,6 +136,7 @@ class DeviceHubDaemon:
             on_state_change=self._on_input_change,
             on_cs2_change=self._on_cs2_change,
             on_mic_mute_toggle=self._toggle_mic_mute,
+            on_output_switch_toggle=self._toggle_playback_device,
         )
         self.input_engine.update_config(self.config)
 
@@ -141,6 +146,17 @@ class DeviceHubDaemon:
             new_mute = not bool(cur.get("micMuted"))
             self.sys_ctrl.set_mic_mute(new_mute)
             self._send({"type": "toast", "title": "DeviceHub", "body": f"Микрофон: {'выкл' if new_mute else 'вкл'}"})
+            self._emit_state(include_audio=True)
+        except Exception:
+            pass
+
+    def _toggle_playback_device(self):
+        try:
+            res = self.sys_ctrl.cycle_playback_device()
+            if res.get("ok"):
+                self._send({"type": "toast", "title": "SoundSwitch · DeviceHub", "body": f"Вывод: {res.get('name', 'Аудиовывод')}"})
+            elif res.get("reason") == "single_device":
+                self._send({"type": "toast", "title": "DeviceHub", "body": "Подключён только один активный вывод звука"})
             self._emit_state(include_audio=True)
         except Exception:
             pass
@@ -412,21 +428,69 @@ class DeviceHubDaemon:
         )
         self._discovered_devices = scanned
         cur_ids = {d["id"]: d for d in scanned}
-        if self._seen_plugged_ids is None:
-            self._seen_plugged_ids = set(cur_ids.keys())
-            return
-
+        first_run = self._seen_plugged_ids is None
         added_ids = {d.get("id") for d in self.config.get("userDevices", [])}
-        new_plugs = [d for did, d in cur_ids.items() if did not in self._seen_plugged_ids and did not in added_ids]
-        self._seen_plugged_ids = set(cur_ids.keys())
+        added_vp = {((d.get("vid") or "").upper(), (d.get("pid") or "").upper()) for d in self.config.get("userDevices", []) if d.get("vid") and d.get("pid")}
+        ignored = set(self.config.get("ignoredDeviceIds") or [])
+
+        if first_run:
+            self._seen_plugged_ids = set(cur_ids.keys())
+            new_plugs = [
+                d for did, d in cur_ids.items()
+                if did not in added_ids and did not in ignored and (d.get("vid"), d.get("pid")) not in added_vp
+            ] if not added_ids else []
+        else:
+            new_plugs = [
+                d for did, d in cur_ids.items()
+                if did not in self._seen_plugged_ids and did not in added_ids and did not in ignored and (d.get("vid"), d.get("pid")) not in added_vp
+            ]
+            self._seen_plugged_ids = set(cur_ids.keys())
 
         if new_plugs:
-            first = new_plugs[0]
-            self._send({
-                "type": "toast",
-                "title": "Новое устройство",
-                "body": f"Подключено: {first['name']} — можно добавить через «+»",
-            })
+            auto_add = bool(self.config.get("autoDiscoverAdd", True))
+            if auto_add:
+                added_names = []
+                user_devs = self.config.setdefault("userDevices", [])
+                for item in new_plugs[:4]:
+                    vp = ((item.get("vid") or "").upper(), (item.get("pid") or "").upper())
+                    defaults = {
+                        "headset": "./assets/mchose_v9_pro.png",
+                        "mouse": "./assets/attack_shark_x3.png",
+                        "keyboard": "./assets/ajazz_ak820_max.png",
+                        "gamepad": "./assets/attack_shark_x3.png",
+                    }
+                    entry = {
+                        "id": item["id"],
+                        "name": item["name"],
+                        "shortName": item["name"],
+                        "brand": item.get("brand") or "",
+                        "kind": item.get("kind") or "headset",
+                        "vid": vp[0],
+                        "pid": vp[1],
+                        "image": BUILTIN_ASSETS_BY_VIDPID.get(vp) or defaults.get(item.get("kind"), "./assets/mchose_v9_pro.png"),
+                    }
+                    user_devs.append(entry)
+                    added_names.append(entry["name"])
+                    if vp not in BUILTIN_ASSETS_BY_VIDPID:
+                        threading.Thread(
+                            target=self._async_fetch_device_photo,
+                            args=(entry["id"], entry["name"], entry["kind"], vp[0], vp[1]),
+                            daemon=True,
+                        ).start()
+                if added_names:
+                    self._save_config()
+                    self._send({
+                        "type": "toast",
+                        "title": "Plug & Play · DeviceHub",
+                        "body": f"Авто-добавлено: {', '.join(added_names)}",
+                    })
+            else:
+                first = new_plugs[0]
+                self._send({
+                    "type": "toast",
+                    "title": "Новое устройство",
+                    "body": f"Подключено: {first['name']} — можно добавить через «+»",
+                })
 
     def _emit_state(self, include_audio=False):
         devices = self._build_device_list()
@@ -456,7 +520,7 @@ class DeviceHubDaemon:
 
     def _poll_extra_drivers(self):
         merged = {}
-        for drv in (self.logitech, self.razer, self.steelseries, self.hyperx, self.compx, self.gamepad):
+        for drv in (self.logitech, self.razer, self.steelseries, self.hyperx, self.compx, self.gamepad, self.ext_headsets):
             try:
                 res = drv.poll()
                 if isinstance(res, dict):
@@ -591,6 +655,9 @@ class DeviceHubDaemon:
                 user_devs[existing_idx].update(dev)
             else:
                 user_devs.append(dev)
+            ignored = list(self.config.get("ignoredDeviceIds") or [])
+            if dev["id"] in ignored:
+                self.config["ignoredDeviceIds"] = [x for x in ignored if x != dev["id"]]
             self._save_config()
             self._emit_state(include_audio=False)
             self._send({"type": "toast", "title": "DeviceHub", "body": f"Добавлено: {dev['name']}"})
@@ -623,6 +690,10 @@ class DeviceHubDaemon:
             dev_id = cmd.get("id")
             user_devs = self.config.get("userDevices", [])
             self.config["userDevices"] = [d for d in user_devs if d.get("id") != dev_id]
+            ignored = list(self.config.get("ignoredDeviceIds") or [])
+            if dev_id and dev_id not in ignored:
+                ignored.append(dev_id)
+                self.config["ignoredDeviceIds"] = ignored[-40:]
             self._save_config()
             self._emit_state(include_audio=False)
 
@@ -649,8 +720,19 @@ class DeviceHubDaemon:
                 val = max(-100, min(100, int(cmd["gameChatBalance"])))
                 self.config["gameChatBalance"] = val
                 self.sys_ctrl.set_game_chat_balance(val)
+            if "defaultPlaybackId" in cmd:
+                res = self.sys_ctrl.set_default_playback_device(cmd["defaultPlaybackId"])
+                if res.get("ok"):
+                    self._send({"type": "toast", "title": "SoundSwitch · DeviceHub", "body": f"Вывод: {res.get('name', 'Аудиовывод')}"})
+            if "muteOtherApps" in cmd:
+                mute_bg = bool(cmd["muteOtherApps"])
+                self.sys_ctrl.set_mute_other_apps(unmute_all=not mute_bg)
+                self._send({"type": "toast", "title": "EarTrumpet · DeviceHub", "body": "Фоновые программы приглушены" if mute_bg else "Звук всем программам возвращён"})
             if cmd.get("sync"):
                 self._emit_state(include_audio=True)
+
+        elif action == "switch_playback":
+            self._toggle_playback_device()
 
         elif action == "set_app_audio":
             self.sys_ctrl.set_app_session_volume(

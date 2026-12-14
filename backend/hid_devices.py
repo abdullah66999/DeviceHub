@@ -1079,3 +1079,113 @@ class GamepadDriver:
             return True
         except Exception:
             return False
+
+
+class ExtendedHeadsetsDriver:
+    """
+    Дополнительные проверенные протоколы гарнитур по открытым спецификациям HeadsetControl / BatteryHub:
+      - Corsair Void / HS70 / HS80 / Virtuoso (VID 1B1C: запрос C9 64)
+      - MCHOSE X9 (3837:6045) и FIFINE HT6 (3142:00C3): отчёт 55 65 01 на 0xFF90
+      - Sony PULSE 3D (054C:0D5E): чтение пакета статуса с IF=3
+    """
+
+    CORSAIR_PIDS = {
+        0x0A4F, 0x0A14, 0x0A16, 0x0A17, 0x0A1A, 0x0A1D, 0x0A2B, 0x0A38,
+        0x0A51, 0x0A52, 0x0A55, 0x0A56, 0x0A75, 0x1B1C, 0x1B23, 0x1B27, 0x1B29, 0x1B2A,
+    }
+
+    def __init__(self):
+        self._cache = {}
+
+    def _poll_corsair(self):
+        devs = [d for d in hid.enumerate(0x1B1C, 0) if int(d.get("product_id") or 0) in self.CORSAIR_PIDS]
+        seen = set()
+        for d in devs:
+            pid = int(d.get("product_id") or 0)
+            if pid in seen:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(d["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+                h.write(bytes([0xC9, 0x64]))
+                time.sleep(0.06)
+                r = h.read(16)
+                if r and len(r) >= 4 and r[2] <= 100:
+                    seen.add(pid)
+                    pct = int(r[2])
+                    chg = len(r) >= 5 and int(r[4]) in (0, 2, 4, 5) and pct > 0 and int(r[4]) == 2
+                    name = (d.get("product_string") or f"Corsair Headset ({pid:04X})").strip()
+                    did = f"corsair_{pid:04x}"
+                    self._cache[did] = {
+                        "id": did,
+                        "name": name if "corsair" in name.lower() else f"Corsair {name}",
+                        "kind": "headset",
+                        "vid": "1B1C",
+                        "pid": f"{pid:04X}",
+                        "donglePresent": True,
+                        "connected": pct > 0,
+                        "sleeping": pct == 0,
+                        "percent": pct if pct > 0 else None,
+                        "charging": chg,
+                        "lastUpdated": int(time.time() * 1000),
+                        "extra": {"protocol": "Corsair HID"},
+                    }
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+    def _poll_mchose_and_fifine(self):
+        targets = (
+            (0x3837, 0x6045, "mchose_x9", "MCHOSE X9"),
+            (0x3142, 0x00C3, "fifine_ht6", "FIFINE HT6 Wireless"),
+        )
+        for vid, pid, did, label in targets:
+            devs = [d for d in hid.enumerate(vid, pid) if int(d.get("usage_page") or 0) == 0xFF90]
+            if not devs:
+                continue
+            h = hid.device()
+            try:
+                h.open_path(devs[0]["path"])
+                h.set_nonblocking(True)
+                while h.read(64):
+                    pass
+                h.write(bytes([0x55, 0x65, 0x01] + [0] * 61))
+                time.sleep(0.08)
+                r = h.read(64)
+                if r and len(r) >= 4 and r[0] == 0x55 and r[1] == 0x65 and r[2] <= 100:
+                    pct = int(r[2])
+                    st = int(r[3])
+                    off = (did == "mchose_x9" and st == 0x1A) or (did == "fifine_ht6" and st == 0x00 and pct == 0)
+                    self._cache[did] = {
+                        "id": did,
+                        "name": label,
+                        "kind": "headset",
+                        "vid": f"{vid:04X}",
+                        "pid": f"{pid:04X}",
+                        "donglePresent": True,
+                        "connected": not off,
+                        "sleeping": off,
+                        "percent": None if off else pct,
+                        "charging": (st == 0x00 and not off),
+                        "lastUpdated": int(time.time() * 1000),
+                        "extra": {"protocol": "2.4GHz HID"},
+                    }
+            except Exception:
+                pass
+            finally:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+
+    def poll(self) -> dict:
+        self._poll_corsair()
+        self._poll_mchose_and_fifine()
+        return dict(self._cache)

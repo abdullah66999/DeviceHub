@@ -38,6 +38,7 @@ VK_S = 0x53
 VK_TAB = 0x09
 VK_F4 = 0x73
 VK_F9 = 0x78
+VK_F10 = 0x79
 VK_F13 = 0x7C
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
@@ -202,10 +203,11 @@ def _get_win_mouse_speed() -> int:
 
 
 class InputEngine:
-    def __init__(self, on_state_change=None, on_cs2_change=None, on_mic_mute_toggle=None):
+    def __init__(self, on_state_change=None, on_cs2_change=None, on_mic_mute_toggle=None, on_output_switch_toggle=None):
         self._on_state_change = on_state_change
         self._on_cs2_change = on_cs2_change
         self._on_mic_mute_toggle = on_mic_mute_toggle
+        self._on_output_switch_toggle = on_output_switch_toggle
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -544,6 +546,14 @@ class InputEngine:
                             self.snap_tap_enabled = not self.snap_tap_enabled
                         if self._on_state_change:
                             self._on_state_change(light=False, toast=f"Snap Tap: {'вкл' if self.snap_tap_enabled else 'выкл'}")
+                        return 1
+
+                # Хоткей Ctrl + Shift + F10 -> переключение вывода звука (аналог SoundSwitch)
+                if is_down and vk == VK_F10 and self._on_output_switch_toggle:
+                    ctrl = (user32.GetAsyncKeyState(VK_LCONTROL) & 0x8000) or (user32.GetAsyncKeyState(VK_RCONTROL) & 0x8000)
+                    shift = (user32.GetAsyncKeyState(VK_LSHIFT) & 0x8000) or (user32.GetAsyncKeyState(VK_RSHIFT) & 0x8000)
+                    if ctrl and shift:
+                        threading.Thread(target=self._on_output_switch_toggle, daemon=True).start()
                         return 1
 
                 # G HUB Sniper Shift (снижение скорости мыши при удержании клавиши)
