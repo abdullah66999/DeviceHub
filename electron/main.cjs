@@ -13,6 +13,7 @@ const {
   session,
   clipboard,
   shell,
+  screen,
 } = require('electron');
 
 protocol.registerSchemesAsPrivileged([
@@ -69,6 +70,8 @@ if (!gotLock) {
 }
 
 let mainWindow = null;
+let popupWindow = null;
+let taskbarWindow = null;
 let tray = null;
 const deviceTrays = new Map(); // deviceId -> { tray, sig }
 let daemonProc = null;
@@ -76,6 +79,10 @@ let isQuitting = false;
 let latestState = null;
 let micMonitoringActive = false;
 let pendingOpenDeviceId = null;
+let popupHideTimer = null;
+let popupWatchTimer = null;
+let popupAnchorBounds = null;
+let popupHoveringInside = false;
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const APP_DIR = app.isPackaged ? app.getAppPath() : ROOT_DIR;
@@ -133,14 +140,17 @@ function saveAppSettings(patch) {
 }
 
 function showWindow(deviceId = null) {
+  hideTrayPopup();
   if (!mainWindow || mainWindow.isDestroyed()) {
     pendingOpenDeviceId = deviceId;
     createWindow(false);
+    sendDaemonCommand({ action: 'set_ui_visible', visible: true });
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  sendDaemonCommand({ action: 'set_ui_visible', visible: true });
   if (deviceId) {
     mainWindow.webContents.send('ui:open-device', deviceId);
   }
@@ -148,15 +158,200 @@ function showWindow(deviceId = null) {
 
 function hideWindowToTray() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  sendDaemonCommand({ action: 'set_ui_visible', visible: false });
   if (micMonitoringActive) {
     // Если включён живой мониторинг микрофона — просто прячем окно, чтобы звук не прерывался
     mainWindow.hide();
     return;
   }
-  // Иначе полностью выгружаем renderer из памяти (в трее остаётся < 70 МБ RAM!)
+  // Иначе полностью выгружаем renderer из памяти (в трее остаётся минимум ОЗУ!)
   const win = mainWindow;
   mainWindow = null;
   win.destroy();
+}
+
+function getViewUrl(hashName) {
+  const devUrl = process.env.VITE_DEV_URL;
+  return devUrl ? `${devUrl}#${hashName}` : `app://devicehub/index.html#${hashName}`;
+}
+
+function broadcastStateToRenderers(state) {
+  for (const win of [mainWindow, popupWindow, taskbarWindow]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('daemon:state', state);
+    }
+  }
+}
+
+function stopPopupWatchers() {
+  if (popupHideTimer) {
+    clearTimeout(popupHideTimer);
+    popupHideTimer = null;
+  }
+  if (popupWatchTimer) {
+    clearInterval(popupWatchTimer);
+    popupWatchTimer = null;
+  }
+}
+
+function hideTrayPopup() {
+  stopPopupWatchers();
+  popupHoveringInside = false;
+  popupAnchorBounds = null;
+  if (popupWindow && !popupWindow.isDestroyed() && popupWindow.isVisible()) {
+    popupWindow.hide();
+  }
+}
+
+function startPopupWatchLoop() {
+  if (popupWatchTimer) return;
+  let missTicks = 0;
+  popupWatchTimer = setInterval(() => {
+    if (!popupWindow || popupWindow.isDestroyed() || !popupWindow.isVisible()) {
+      stopPopupWatchers();
+      return;
+    }
+    if (popupHoveringInside) {
+      missTicks = 0;
+      return;
+    }
+    try {
+      const pt = screen.getCursorScreenPoint();
+      const pb = popupWindow.getBounds();
+      const inPopup = pt.x >= pb.x - 8 && pt.x <= pb.x + pb.width + 8 && pt.y >= pb.y - 8 && pt.y <= pb.y + pb.height + 10;
+      const ab = popupAnchorBounds;
+      const inAnchor = ab && pt.x >= ab.x - 10 && pt.x <= ab.x + ab.width + 10 && pt.y >= ab.y - 10 && pt.y <= ab.y + ab.height + 10;
+      if (inPopup || inAnchor) {
+        missTicks = 0;
+      } else {
+        missTicks += 1;
+        if (missTicks >= 3) {
+          hideTrayPopup();
+        }
+      }
+    } catch {}
+  }, 130);
+}
+
+function ensurePopupWindow() {
+  if (popupWindow && !popupWindow.isDestroyed()) return popupWindow;
+  popupWindow = new BrowserWindow({
+    width: 376,
+    height: 320,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  popupWindow.setAlwaysOnTop(true, 'pop-up-menu');
+  popupWindow.loadURL(getViewUrl('popup'));
+  popupWindow.on('closed', () => {
+    popupWindow = null;
+    stopPopupWatchers();
+  });
+  return popupWindow;
+}
+
+function showTrayPopup(deviceId, anchorRect = null) {
+  const win = ensurePopupWindow();
+  const POP_W = 376;
+  const POP_H = 320;
+  const cursorPt = screen.getCursorScreenPoint();
+  const pt = anchorRect ? { x: anchorRect.x, y: anchorRect.y } : cursorPt;
+  const disp = screen.getDisplayNearestPoint(pt);
+  const wa = disp.workArea;
+
+  const targetCenterX = anchorRect ? anchorRect.x + anchorRect.width / 2 : cursorPt.x;
+  const x = Math.max(wa.x + 8, Math.min(wa.x + wa.width - POP_W - 8, Math.round(targetCenterX - POP_W / 2)));
+  const y = wa.y + wa.height - POP_H - 10;
+
+  popupAnchorBounds = anchorRect || { x: cursorPt.x - 14, y: cursorPt.y - 14, width: 28, height: 28 };
+  win.setBounds({ x, y, width: POP_W, height: POP_H });
+
+  const pushData = () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('popup:show-device', { deviceId, devices: latestState?.devices || [] });
+      if (!win.isVisible()) win.showInactive();
+      startPopupWatchLoop();
+    }
+  };
+
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', pushData);
+  } else {
+    pushData();
+  }
+}
+
+function syncTaskbarStrip(state) {
+  const cfg = state?.config || {};
+  const devices = state?.devices || [];
+  const inGameHide = cfg.taskbarHideInGame !== false && Boolean(state?.input?.cs2Running);
+  const wantStrip = Boolean(cfg.taskbarStripEnabled) && devices.length > 0 && !inGameHide;
+
+  if (!wantStrip) {
+    if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+      const tw = taskbarWindow;
+      taskbarWindow = null;
+      tw.destroy();
+    }
+    return;
+  }
+
+  const width = Math.max(88, Math.min(440, devices.length * 76 + 18));
+  const height = 34;
+  const primary = screen.getPrimaryDisplay();
+  const bounds = primary.bounds;
+  const wa = primary.workArea;
+  const x = bounds.x + bounds.width - width - 220;
+  const y = wa.y + wa.height + Math.max(2, Math.round((bounds.y + bounds.height - (wa.y + wa.height) - height) / 2));
+
+  if (!taskbarWindow || taskbarWindow.isDestroyed()) {
+    taskbarWindow = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    taskbarWindow.loadURL(getViewUrl('taskbar'));
+    taskbarWindow.webContents.once('did-finish-load', () => {
+      if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+        if (latestState) taskbarWindow.webContents.send('daemon:state', latestState);
+        taskbarWindow.showInactive();
+      }
+    });
+    taskbarWindow.on('closed', () => {
+      taskbarWindow = null;
+    });
+  } else {
+    taskbarWindow.setBounds({ x, y, width, height });
+  }
 }
 
 function sendDaemonCommand(cmd) {
@@ -200,6 +395,7 @@ function updateTrayFromState(state) {
 
     const menu = Menu.buildFromTemplate([
       { label: 'Открыть DeviceHub', click: () => showWindow() },
+      ...(devices.length > 0 ? [{ label: 'Карточка заряда и прогноз', click: () => showTrayPopup(devices[0].id) }] : []),
       { type: 'separator' },
       ...deviceItems,
       ...(deviceItems.length > 0 ? [{ type: 'separator' }] : []),
@@ -236,8 +432,11 @@ function updateTrayFromState(state) {
         }
       }
 
+      const globalThresh = state?.config?.lowBatteryThreshold ?? 20;
+      const colorMode = state?.config?.trayColorByLevel !== false;
       for (const dev of devices) {
-        const sig = `${dev.kind}:${dev.percent}:${dev.charging}:${dev.connected}`;
+        const effThresh = dev.lowThreshold || globalThresh;
+        const sig = `${dev.kind}:${dev.percent}:${dev.charging}:${dev.connected}:${effThresh}:${colorMode}`;
         const tooltip = formatDeviceTrayLine(dev) + (snapActive ? '\nSnap Tap: ВКЛ' : '');
         let entry = deviceTrays.get(dev.id);
         const img = dev.trayIcon
@@ -251,6 +450,15 @@ function updateTrayFromState(state) {
               hideWindowToTray();
             } else {
               showWindow(dev.id);
+            }
+          });
+          dt.on('mouse-move', () => {
+            if (latestState?.config?.trayPopupOnHover === false) return;
+            try {
+              const b = dt.getBounds();
+              showTrayPopup(dev.id, b);
+            } catch {
+              showTrayPopup(dev.id, null);
             }
           });
           entry = { tray: dt, sig };
@@ -320,10 +528,9 @@ function startPythonDaemon() {
         const msg = JSON.parse(line);
         if (msg.type === 'state') {
           latestState = msg;
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('daemon:state', msg);
-          }
+          broadcastStateToRenderers(msg);
           updateTrayFromState(msg);
+          syncTaskbarStrip(msg);
         } else if (msg.type === 'input_live') {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('daemon:input-live', msg.input || {});
@@ -345,6 +552,15 @@ function startPythonDaemon() {
             new Notification({
               title: `Низкий заряд · ${msg.name}`,
               body: `Осталось ${msg.percent}%`,
+              icon: APP_PNG_PATH,
+            }).show();
+          }
+        } else if (msg.type === 'evening_reminder') {
+          if (Notification.isSupported() && Array.isArray(msg.devices) && msg.devices.length > 0) {
+            const listTxt = msg.devices.map((d) => `${d.name} (${d.percent}%)`).join(', ');
+            new Notification({
+              title: 'Пора поставить на зарядку перед сном',
+              body: listTxt,
               icon: APP_PNG_PATH,
             }).show();
           }
@@ -480,11 +696,32 @@ function createWindow(startHiddenOverride = null) {
   });
 }
 
-ipcMain.on('daemon:command', (_, cmd) => {
-  if (cmd?.action === 'get_state' && latestState && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('daemon:state', latestState);
+ipcMain.on('daemon:command', (event, cmd) => {
+  if (cmd?.action === 'get_state' && latestState && !event.sender.isDestroyed()) {
+    event.sender.send('daemon:state', latestState);
   }
   sendDaemonCommand(cmd);
+});
+
+ipcMain.on('popup:hovering', (_, hovering) => {
+  popupHoveringInside = Boolean(hovering);
+});
+
+ipcMain.on('popup:open-main', (_, deviceId) => {
+  showWindow(deviceId || null);
+});
+
+ipcMain.on('taskbar:hover-device', (_, payload) => {
+  if (!taskbarWindow || taskbarWindow.isDestroyed() || !payload?.deviceId) return;
+  const wb = taskbarWindow.getBounds();
+  const r = payload.rect || {};
+  const anchor = {
+    x: wb.x + (r.left || 0),
+    y: wb.y + (r.top || 0),
+    width: r.width || 60,
+    height: r.height || 26,
+  };
+  showTrayPopup(payload.deviceId, anchor);
 });
 
 ipcMain.on('app:get-settings', () => {
@@ -581,6 +818,10 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  hideTrayPopup();
+  if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+    try { taskbarWindow.destroy(); } catch {}
+  }
   destroyDeviceTrays();
   destroyMainTray();
   sendDaemonCommand({ action: 'quit' });

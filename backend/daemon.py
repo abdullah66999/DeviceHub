@@ -6,10 +6,14 @@
   - Живой USB / 2.4GHz сканер и автоматический подбор фото устройств в фоне
 """
 
+import ctypes
+import datetime
+import gc
 import json
 import os
 import sys
 import threading
+import time
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.stdin.reconfigure(encoding="utf-8")
@@ -43,6 +47,7 @@ from device_scanner import (
     BUILTIN_ASSETS_BY_VIDPID,
 )
 from tray_icons import render_tray_sticker_data_url
+from battery_history import BatteryHistoryTracker
 
 # На новом ПК список изначально пустой — пользователь добавляет реальные устройства через «+»
 DEFAULT_USER_DEVICES = []
@@ -71,6 +76,15 @@ DEFAULT_CONFIG = {
     "autoCs2MouseRaw": False,
     "lowBatteryAlerts": True,
     "lowBatteryThreshold": 20,
+    "trayColorByLevel": True,
+    "trayPopupOnHover": True,
+    "taskbarStripEnabled": False,
+    "taskbarHideInGame": True,
+    "eveningReminderEnabled": False,
+    "eveningReminderHour": 21,
+    "eveningReminderThreshold": 25,
+    "eveningReminderDeferInGame": True,
+    "gamepadVibrationAlerts": True,
     "pollIntervalSec": 8,
     "cachedBattery": {},
     "userDevices": DEFAULT_USER_DEVICES,
@@ -84,12 +98,16 @@ class DeviceHubDaemon:
         self._stop = threading.Event()
         self._poll_trigger = threading.Event()
         self._alerted_low = set()
+        self._evening_reminded_key = None
+        self._ui_visible = True
+        self._last_trim_ts = 0.0
         self._prev_volume_before_cs2 = None
         self._input_emit_lock = threading.Lock()
         self._input_emit_timer = None
 
         self.config = self._load_config()
         self.sys_ctrl = SystemControl()
+        self.history = BatteryHistoryTracker(DATA_DIR)
 
         # Встроенные нативные драйверы батареи
         self.mchose = MchoseV9ProDriver()
@@ -229,15 +247,17 @@ class DeviceHubDaemon:
     def _check_low_battery_alerts(self, devices_list):
         if not self.config.get("lowBatteryAlerts", True):
             return
-        threshold = int(self.config.get("lowBatteryThreshold", 20))
+        global_thresh = int(self.config.get("lowBatteryThreshold", 20))
+        vib_enabled = bool(self.config.get("gamepadVibrationAlerts", True))
         for dev in devices_list:
             dev_id = dev["id"]
+            thresh = int(dev.get("lowThreshold") or global_thresh)
             pct = dev.get("percent")
             if pct is None or dev.get("charging") or not dev.get("connected"):
-                if pct is not None and pct > threshold + 5:
+                if pct is not None and pct > thresh + 5:
                     self._alerted_low.discard(dev_id)
                 continue
-            if pct <= threshold and dev_id not in self._alerted_low:
+            if pct <= thresh and dev_id not in self._alerted_low:
                 self._alerted_low.add(dev_id)
                 self._send({
                     "type": "low_battery",
@@ -245,8 +265,42 @@ class DeviceHubDaemon:
                     "name": dev["name"],
                     "percent": pct,
                 })
-            elif pct > threshold + 5:
+                if vib_enabled and dev.get("kind") == "gamepad":
+                    self.gamepad.vibrate(slot=0, duration_ms=260, intensity=0.45)
+            elif pct > thresh + 5:
                 self._alerted_low.discard(dev_id)
+
+    def _check_evening_reminder(self, devices_list):
+        """Вечернее напоминание о зарядке (ждёт окончания игры в CS2)."""
+        if not self.config.get("eveningReminderEnabled", False):
+            return
+        now = datetime.datetime.now()
+        start_h = max(16, min(23, int(self.config.get("eveningReminderHour", 21))))
+        if not (now.hour >= start_h or now.hour < 4):
+            return
+        night_date = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d") if now.hour < 4 else now.strftime("%Y-%m-%d")
+        if self._evening_reminded_key == night_date:
+            return
+        if self.config.get("eveningReminderDeferInGame", True) and self.input_engine.cs2_running:
+            return
+
+        thresh = max(10, min(70, int(self.config.get("eveningReminderThreshold", 25))))
+        low_devs = [
+            {"id": d["id"], "name": d.get("shortName") or d["name"], "percent": d["percent"]}
+            for d in devices_list
+            if d.get("percent") is not None and not d.get("charging") and (d.get("connected") or d.get("sleeping")) and d["percent"] <= thresh
+        ]
+        if low_devs:
+            self._evening_reminded_key = night_date
+            self._send({"type": "evening_reminder", "devices": low_devs})
+
+    @staticmethod
+    def _trim_working_set():
+        """Мягко сбрасывает неиспользуемые страницы памяти Windows в режиме трея."""
+        try:
+            ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        except Exception:
+            pass
 
     def _build_device_list(self) -> list:
         """Объединяет пользовательский список устройств с живыми данными HID / Logitech / Razer / BT / Gamepad драйверов."""
@@ -266,6 +320,8 @@ class DeviceHubDaemon:
         scanned_vidpids = {(d.get("vid"), d.get("pid")) for d in self._discovered_devices}
         scanned_ids = {d.get("id") for d in self._discovered_devices}
         cache = self.config.get("cachedBattery") or {}
+        global_thresh = int(self.config.get("lowBatteryThreshold", 20))
+        color_by_level = bool(self.config.get("trayColorByLevel", True))
 
         result = []
         for udev in self.config.get("userDevices", []):
@@ -273,6 +329,9 @@ class DeviceHubDaemon:
             vid = (udev.get("vid") or "").upper()
             pid = (udev.get("pid") or "").upper()
             uname_low = (udev.get("name") or "").lower()
+            dev_thresh = int(udev.get("lowThreshold") or global_thresh)
+            linked_to = udev.get("linkedTo") or None
+            hist_key = linked_to or uid
 
             live = (
                 native_map.get(uid)
@@ -289,9 +348,21 @@ class DeviceHubDaemon:
                 merged["brand"] = udev.get("brand") or ""
                 merged["image"] = udev.get("image") or f"./assets/{uid}.png"
                 merged["tint"] = "white"
+                merged["lowThreshold"] = udev.get("lowThreshold")
+                merged["linkedTo"] = linked_to
+                merged["historyKey"] = hist_key
                 merged["isCustom"] = uid not in ("mchose_v9_pro", "attack_shark_x3", "ajazz_ak820_max")
+                self.history.record(hist_key, merged.get("percent"), merged.get("charging", False), merged.get("connected", False))
+                merged["batteryStats"] = self.history.get_analytics(
+                    hist_key, merged.get("percent"), merged.get("charging", False), merged.get("connected", False)
+                )
                 merged["trayIcon"] = render_tray_sticker_data_url(
-                    merged["kind"], merged.get("percent"), merged.get("charging", False), merged.get("connected", False)
+                    merged["kind"],
+                    merged.get("percent"),
+                    merged.get("charging", False),
+                    merged.get("connected", False),
+                    low_threshold=dev_thresh,
+                    color_by_level=color_by_level,
                 )
                 result.append(merged)
             else:
@@ -304,6 +375,7 @@ class DeviceHubDaemon:
                 saved_batt = cache.get(uid)
                 pct = saved_batt.get("percent") if isinstance(saved_batt, dict) else None
                 kind = udev.get("kind") or "mouse"
+                self.history.record(hist_key, pct, False, present)
                 result.append({
                     "id": uid,
                     "name": udev.get("name") or "Устройство",
@@ -314,6 +386,9 @@ class DeviceHubDaemon:
                     "pid": pid or "0000",
                     "image": udev.get("image") or "./assets/attack_shark_x3.png",
                     "tint": "white",
+                    "lowThreshold": udev.get("lowThreshold"),
+                    "linkedTo": linked_to,
+                    "historyKey": hist_key,
                     "donglePresent": present,
                     "connected": present,
                     "sleeping": not present and pct is not None,
@@ -322,8 +397,12 @@ class DeviceHubDaemon:
                     "lastUpdated": None,
                     "extra": {},
                     "isCustom": True,
-                    "trayIcon": render_tray_sticker_data_url(kind, pct, False, present),
+                    "batteryStats": self.history.get_analytics(hist_key, pct, False, present),
+                    "trayIcon": render_tray_sticker_data_url(
+                        kind, pct, False, present, low_threshold=dev_thresh, color_by_level=color_by_level
+                    ),
                 })
+        self.history.save()
         return result
 
     def _refresh_discovered(self):
@@ -353,6 +432,7 @@ class DeviceHubDaemon:
         devices = self._build_device_list()
         self._update_battery_cache(devices)
         self._check_low_battery_alerts(devices)
+        self._check_evening_reminder(devices)
 
         added_ids = {d.get("id") for d in devices}
         added_vp = {(d.get("vid"), d.get("pid")) for d in devices if d.get("vid") and d.get("pid")}
@@ -412,7 +492,12 @@ class DeviceHubDaemon:
             except Exception:
                 pass
 
-            self._emit_state(include_audio=True)
+            self._emit_state(include_audio=self._ui_visible)
+
+            if not self._ui_visible and (time.monotonic() - self._last_trim_ts) > 60.0:
+                self._last_trim_ts = time.monotonic()
+                gc.collect()
+                self._trim_working_set()
 
             interval = max(4, min(60, int(self.config.get("pollIntervalSec", 8))))
             self._poll_trigger.wait(timeout=interval)
@@ -609,7 +694,31 @@ class DeviceHubDaemon:
             self.input_engine.set_live_tester(bool(cmd.get("active", False)))
             self._send({"type": "input_live", "input": self.input_engine.get_state()})
 
+        elif action == "set_ui_visible":
+            self._ui_visible = bool(cmd.get("visible", True))
+            if self._ui_visible:
+                self._poll_trigger.set()
+            else:
+                gc.collect()
+                self._trim_working_set()
+
+        elif action == "clear_device_history":
+            hk = str(cmd.get("historyKey") or cmd.get("id") or "")
+            if hk:
+                self.history.clear_device_history(hk)
+                self._emit_state(include_audio=False)
+                self._send({"type": "toast", "title": "DeviceHub", "body": "История заряда очищена"})
+
+        elif action == "test_gamepad_vibration":
+            ok = self.gamepad.vibrate(slot=0, duration_ms=260, intensity=0.5)
+            self._send({
+                "type": "toast",
+                "title": "DeviceHub",
+                "body": "Тест вибрации геймпада отправлен" if ok else "Подключённый XInput геймпад не найден",
+            })
+
         elif action == "quit":
+            self.history.save(force=True)
             self._stop.set()
             self._poll_trigger.set()
 
@@ -635,6 +744,7 @@ class DeviceHubDaemon:
         except KeyboardInterrupt:
             pass
         finally:
+            self.history.save(force=True)
             self._stop.set()
             self.shark.stop()
             self.input_engine.stop()

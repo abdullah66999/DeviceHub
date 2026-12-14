@@ -313,55 +313,73 @@ def collect_hid_diagnostics(bt_items: list = None) -> str:
 
 
 def _cutout_and_center_pil(img, out_dir: str, auto_cutout: bool = True) -> str:
-    """Общий хелпер вырезки фона и центрирования картинки в 560x560 прозрачный PNG."""
-    import numpy as np
+    """Общий хелпер вырезки фона и центрирования картинки в 560x560 прозрачный PNG без numpy."""
     from PIL import Image, ImageFilter
 
     img = img.convert("RGBA")
-    arr = np.array(img)
-    has_alpha = bool(np.any(arr[:, :, 3] < 240))
+    if max(img.size) > 720:
+        img.thumbnail((720, 720), Image.Resampling.LANCZOS)
 
-    if auto_cutout and not has_alpha:
-        used_rembg = False
-        try:
-            from rembg import remove
-            img = remove(img.convert("RGB"), post_process_mask=True).convert("RGBA")
-            used_rembg = True
-        except Exception:
-            used_rembg = False
+    w, h = img.size
+    px = img.load()
+    has_alpha = False
+    for sy in range(0, h, max(1, h // 24)):
+        for sx in range(0, w, max(1, w // 24)):
+            if px[sx, sy][3] < 240:
+                has_alpha = True
+                break
+        if has_alpha:
+            break
 
-        if not used_rembg:
-            rgb = arr[:, :, :3].astype(np.float32)
-            h, w, _ = rgb.shape
-            corners = np.concatenate([
-                rgb[:10, :10].reshape(-1, 3),
-                rgb[:10, -10:].reshape(-1, 3),
-                rgb[-10:, :10].reshape(-1, 3),
-                rgb[-10:, -10:].reshape(-1, 3),
-            ], axis=0)
-            bg_color = np.median(corners, axis=0)
-            is_bg_cand = np.linalg.norm(rgb - bg_color[None, None, :], axis=2) < 28.0
-            visited = np.zeros((h, w), dtype=np.bool_)
-            q = deque()
+    if auto_cutout and not has_alpha and w > 4 and h > 4:
+        # Оцениваем цвет фона по углам и мягко заливаем с краёв через BFS (< 15 мс)
+        samples = []
+        for cx, cy in ((2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)):
+            samples.append(px[cx, cy][:3])
+        bg_r = sum(c[0] for c in samples) // len(samples)
+        bg_g = sum(c[1] for c in samples) // len(samples)
+        bg_b = sum(c[2] for c in samples) // len(samples)
+        max_dist_sq = 32 * 32
+
+        def _is_bg(x, y):
+            r, g, b, _ = px[x, y]
+            dr = r - bg_r
+            dg = g - bg_g
+            db = b - bg_b
+            return (dr * dr + dg * dg + db * db) < max_dist_sq
+
+        visited = bytearray(w * h)
+        q = deque()
+        for x in range(w):
+            for y in (0, h - 1):
+                idx = y * w + x
+                if not visited[idx] and _is_bg(x, y):
+                    visited[idx] = 1
+                    q.append((x, y))
+        for y in range(h):
+            for x in (0, w - 1):
+                idx = y * w + x
+                if not visited[idx] and _is_bg(x, y):
+                    visited[idx] = 1
+                    q.append((x, y))
+        while q:
+            cx, cy = q.popleft()
+            for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                if 0 <= nx < w and 0 <= ny < h:
+                    nidx = ny * w + nx
+                    if not visited[nidx] and _is_bg(nx, ny):
+                        visited[nidx] = 1
+                        q.append((nx, ny))
+
+        mask = Image.new("L", (w, h), 255)
+        mpx = mask.load()
+        for y in range(h):
+            row = y * w
             for x in range(w):
-                for y in (0, h - 1):
-                    if is_bg_cand[y, x] and not visited[y, x]:
-                        visited[y, x] = True
-                        q.append((y, x))
-            for y in range(h):
-                for x in (0, w - 1):
-                    if is_bg_cand[y, x] and not visited[y, x]:
-                        visited[y, x] = True
-                        q.append((y, x))
-            while q:
-                cy, cx = q.popleft()
-                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
-                    if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and is_bg_cand[ny, nx]:
-                        visited[ny, nx] = True
-                        q.append((ny, nx))
-            alpha = Image.fromarray(np.where(visited, 0, 255).astype(np.uint8), mode="L").filter(ImageFilter.GaussianBlur(0.8))
-            arr[:, :, 3] = np.array(alpha)
-            img = Image.fromarray(arr, mode="RGBA")
+                if visited[row + x]:
+                    mpx[x, y] = 0
+        mask = mask.filter(ImageFilter.GaussianBlur(0.8))
+        img.putalpha(mask)
 
     bbox = img.getbbox()
     if bbox:

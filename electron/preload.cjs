@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('deviceHub', {
   setKeyboardTester: (active) => ipcRenderer.send('daemon:command', { action: 'set_live_tester', active: Boolean(active) }),
   openWebHidConfig: (url) => ipcRenderer.send('keyboard:open-webhid', url),
   openExternalUrl: (url) => ipcRenderer.send('app:open-external', url),
+  clearDeviceHistory: (historyKey) => ipcRenderer.send('daemon:command', { action: 'clear_device_history', historyKey }),
+  testGamepadVibration: () => ipcRenderer.send('daemon:command', { action: 'test_gamepad_vibration' }),
+  setPopupHovering: (hovering) => ipcRenderer.send('popup:hovering', Boolean(hovering)),
+  openMainFromPopup: (deviceId) => ipcRenderer.send('popup:open-main', deviceId),
+  taskbarHoverDevice: (deviceId, rect) => ipcRenderer.send('taskbar:hover-device', { deviceId, rect }),
 
   requestAppSettings: () => ipcRenderer.send('app:get-settings'),
   setAppSettings: (patch) => ipcRenderer.send('app:set-settings', patch),
@@ -35,6 +40,11 @@ contextBridge.exposeInMainWorld('deviceHub', {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('daemon:input-live', handler);
     return () => ipcRenderer.removeListener('daemon:input-live', handler);
+  },
+  onPopupDevice: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('popup:show-device', handler);
+    return () => ipcRenderer.removeListener('popup:show-device', handler);
   },
   onScanResult: (cb) => {
     const handler = (_, data) => cb(data);

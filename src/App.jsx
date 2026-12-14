@@ -21,6 +21,7 @@ import { BatteryRing } from './components/BatteryRing.jsx';
 import { HeadsetPanel } from './components/HeadsetPanel.jsx';
 import { MousePanel } from './components/MousePanel.jsx';
 import { KeyboardPanel } from './components/KeyboardPanel.jsx';
+import { BatteryDashboard } from './components/BatteryDashboard.jsx';
 import { SettingsModal } from './components/SettingsModal.jsx';
 import { AddDeviceModal } from './components/AddDeviceModal.jsx';
 
@@ -51,6 +52,7 @@ export default function App() {
   const [discoveredDevices, setDiscoveredDevices] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [view, setView] = useState('hub');
+  const [detailSubView, setDetailSubView] = useState('controls'); // 'controls' | 'battery'
   const [refreshing, setRefreshing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -137,6 +139,15 @@ export default function App() {
     autoCs2MouseRaw: false,
     lowBatteryAlerts: true,
     lowBatteryThreshold: 20,
+    trayColorByLevel: true,
+    trayPopupOnHover: true,
+    taskbarStripEnabled: false,
+    taskbarHideInGame: true,
+    eveningReminderEnabled: false,
+    eveningReminderHour: 21,
+    eveningReminderThreshold: 25,
+    eveningReminderDeferInGame: true,
+    gamepadVibrationAlerts: true,
     pollIntervalSec: 8,
   });
 
@@ -702,7 +713,38 @@ export default function App() {
             </div>
           </aside>
 
-          <section className="flex-1 pr-1 soft-scroll min-w-0">
+          <section className="flex-1 pr-1 soft-scroll min-w-0 flex flex-col gap-4">
+            <div className="inline-flex p-1 rounded-2xl liquid-pill self-start gap-0.5 shrink-0">
+              {[
+                { id: 'controls', label: 'Управление' },
+                { id: 'battery', label: 'Батарея и график (7д)' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setDetailSubView(t.id)}
+                  className={`px-4 py-1.5 rounded-xl text-[13px] font-medium ios-spring cursor-pointer ${
+                    detailSubView === t.id
+                      ? 'liquid-glass-strong text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {detailSubView === 'battery' ? (
+              <BatteryDashboard
+                device={activeDevice}
+                allDevices={devices}
+                globalThreshold={config.lowBatteryThreshold ?? 20}
+                onUpdateDevice={(id, patch) => window.deviceHub?.updateDevice?.(id, patch)}
+                onClearHistory={(hk) => window.deviceHub?.clearDeviceHistory?.(hk)}
+                onTestGamepadVibration={() => window.deviceHub?.testGamepadVibration?.()}
+              />
+            ) : (
+              <>
             {activeDevice.kind === 'headset' && (
               <HeadsetPanel
                 audio={audio}
@@ -772,6 +814,8 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            )}
+              </>
             )}
           </section>
         </div>

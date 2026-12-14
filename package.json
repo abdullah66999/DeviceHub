@@ -1,13 +1,13 @@
 {
   "name": "device-hub",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "DeviceHub — центр управления и мониторинга заряда беспроводной периферии в стиле Apple Liquid Glass",
   "author": "Fozzi",
   "main": "electron/main.cjs",
   "scripts": {
     "dev:vite": "vite",
     "build": "vite build",
-    "build:backend": "python -m PyInstaller --noconfirm --clean --onedir --console --name devicehub-daemon --distpath backend-dist --workpath build-py --specpath build-py --paths backend --hidden-import=hid --hidden-import=pycaw --hidden-import=comtypes --hidden-import=psutil --hidden-import=PIL --hidden-import=numpy --exclude-module=rembg --exclude-module=onnxruntime --exclude-module=scipy --exclude-module=skimage --exclude-module=numba --exclude-module=llvmlite --exclude-module=pandas --exclude-module=playwright --exclude-module=torch --exclude-module=gradio --exclude-module=fastapi --exclude-module=uvicorn --exclude-module=sqlalchemy --exclude-module=tkinter backend/daemon.py",
+    "build:backend": "python -m PyInstaller --noconfirm --clean --onedir --console --name devicehub-daemon --distpath backend-dist --workpath build-py --specpath build-py --paths backend --hidden-import=hid --hidden-import=pycaw --hidden-import=comtypes --hidden-import=psutil --hidden-import=PIL --exclude-module=numpy --exclude-module=rembg --exclude-module=onnxruntime --exclude-module=scipy --exclude-module=skimage --exclude-module=numba --exclude-module=llvmlite --exclude-module=pandas --exclude-module=playwright --exclude-module=torch --exclude-module=gradio --exclude-module=fastapi --exclude-module=uvicorn --exclude-module=sqlalchemy --exclude-module=tkinter backend/daemon.py",
     "dist:win": "npm run build && electron-builder --win nsis --publish never",
     "start": "electron .",
     "dev": "concurrently -k \"vite\" \"electron .\""

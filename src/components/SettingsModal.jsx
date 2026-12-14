@@ -43,7 +43,7 @@ export function SettingsModal({
       aria-label="Настройки"
     >
       <div
-        className="liquid-glass-strong rounded-[30px] w-full max-w-md p-6 flex flex-col gap-5 stagger-reveal"
+        className="liquid-glass-strong rounded-[30px] w-full max-w-xl max-h-[92vh] soft-scroll p-5 flex flex-col gap-3 stagger-reveal"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -83,8 +83,8 @@ export function SettingsModal({
           </div>
         </div>
 
-        {/* Система и трей */}
-        <div className="flex flex-col gap-1 rounded-2xl bg-[var(--glass-subtle)] p-1">
+        {/* Система и трей (2 колонки для компактного вида без скролла) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 rounded-2xl bg-[var(--glass-subtle)] p-1.5">
           <AppleSwitch
             checked={Boolean(appSettings?.autoLaunch)}
             onChange={(v) => onSetAppSettings({ autoLaunch: v })}
@@ -96,11 +96,85 @@ export function SettingsModal({
             label="Запускать в трее"
           />
           <AppleSwitch
+            checked={config.trayPopupOnHover !== false}
+            onChange={(v) => onUpdateConfig({ trayPopupOnHover: v })}
+            label="Карточка прогноза при наведении в трее"
+          />
+          <AppleSwitch
+            checked={config.trayColorByLevel !== false}
+            onChange={(v) => onUpdateConfig({ trayColorByLevel: v })}
+            label="Цвет иконок по уровню заряда"
+          />
+          <AppleSwitch
+            checked={Boolean(config.taskbarStripEnabled)}
+            onChange={(v) => onUpdateConfig({ taskbarStripEnabled: v })}
+            label="Мини-полоска девайсов на панели задач"
+          />
+          {config.taskbarStripEnabled && (
+            <AppleSwitch
+              checked={config.taskbarHideInGame !== false}
+              onChange={(v) => onUpdateConfig({ taskbarHideInGame: v })}
+              label="Прятать полоску во время игры (CS2)"
+            />
+          )}
+          <AppleSwitch
             checked={config.lowBatteryAlerts}
             onChange={(v) => onUpdateConfig({ lowBatteryAlerts: v })}
             label="Уведомления о низком заряде"
           />
+          <AppleSwitch
+            checked={config.gamepadVibrationAlerts !== false}
+            onChange={(v) => onUpdateConfig({ gamepadVibrationAlerts: v })}
+            label="Вибрация геймпада при разряде"
+          />
+          <AppleSwitch
+            checked={Boolean(config.eveningReminderEnabled)}
+            onChange={(v) => onUpdateConfig({ eveningReminderEnabled: v })}
+            label="Вечернее напоминание о зарядке (ждёт выхода из CS2)"
+          />
         </div>
+
+        {config.eveningReminderEnabled && (
+          <div className="px-4 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 text-[12.5px]">
+              <span className="font-medium">Время напоминания (до 04:00)</span>
+              <div className="flex items-center gap-1">
+                {[19, 20, 21, 22, 23].map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => onUpdateConfig({ eveningReminderHour: h })}
+                    className={`px-2 py-0.5 rounded-lg text-[11.5px] font-semibold ios-spring cursor-pointer ${
+                      (config.eveningReminderHour ?? 21) === h
+                        ? 'bg-[var(--text-primary)] text-[var(--bg-base)]'
+                        : 'bg-[var(--glass-pill)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {h}:00
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[12.5px] font-medium">Напоминать если ниже</span>
+              <div className="flex items-center gap-3 flex-1 max-w-44">
+                <LiquidSlider
+                  value={config.eveningReminderThreshold ?? 25}
+                  min={15}
+                  max={60}
+                  step={5}
+                  accent="green"
+                  label="Порог вечернего напоминания"
+                  valueText={`${config.eveningReminderThreshold ?? 25}%`}
+                  onChange={(v) => onUpdateConfig({ eveningReminderThreshold: v })}
+                />
+                <span className="text-[12.5px] font-semibold tabular-nums w-9 text-right">
+                  {config.eveningReminderThreshold ?? 25}%
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {config.lowBatteryAlerts && (
           <div className="px-4 py-2.5 rounded-2xl bg-[var(--glass-subtle)] flex items-center justify-between gap-3">

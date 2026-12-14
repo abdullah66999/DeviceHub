@@ -74,6 +74,15 @@ body,
   user-select: none;
 }
 
+html[data-view="popup"],
+html[data-view="popup"] body,
+html[data-view="popup"] #root,
+html[data-view="taskbar"],
+html[data-view="taskbar"] body,
+html[data-view="taskbar"] #root {
+  background: transparent !important;
+}
+
 /* === АЙФОНОВСКИЙ ЗЕРКАЛЬНЫЙ ФОН (0 Байт растровых текстур — минимум RAM!) === */
 .app-shell {
   width: 100%;
@@ -385,8 +394,23 @@ input[type="range"].eq-vertical-slider {
 
 .soft-scroll {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--glass-hover) transparent;
+  scrollbar-width: none;
+}
+
+@supports not (scrollbar-width: none) {
+  .soft-scroll::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+@supports not (scrollbar-width: none) {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* === ЗЕРКАЛЬНЫЕ 3D-КЕЙКАПЫ (WASD TESTER) — ЧЁТКО ВИДНЫ В СВЕТЛОЙ И ТЁМНОЙ ТЕМЕ === */

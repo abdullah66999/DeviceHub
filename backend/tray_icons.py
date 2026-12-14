@@ -70,11 +70,21 @@ def _draw_gamepad(d: ImageDraw.ImageDraw, color):
     d.ellipse([178, 52, 192, 66], fill=cut)
 
 
-def render_tray_sticker_png(kind: str, percent, charging: bool = False, connected: bool = True) -> bytes:
+def render_tray_sticker_png(
+    kind: str,
+    percent,
+    charging: bool = False,
+    connected: bool = True,
+    low_threshold: int = 20,
+    color_by_level: bool = True,
+) -> bytes:
     pct_val = int(percent) if percent is not None else None
-    key = ("v3", kind, pct_val, bool(charging), bool(connected))
+    thresh = max(5, min(60, int(low_threshold)))
+    key = ("v4", kind, pct_val, bool(charging), bool(connected), thresh, bool(color_by_level))
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
+    if len(_ICON_CACHE) > 72:
+        _ICON_CACHE.clear()
 
     # 256x256 -> 32x32 (8x SSAA)
     S = 256
@@ -94,7 +104,9 @@ def render_tray_sticker_png(kind: str, percent, charging: bool = False, connecte
         _draw_mouse(d, silhouette_color)
 
     if charging:
-        d.ellipse([204, 8, 246, 50], fill=(52, 199, 89, 255))
+        # При 100% на зарядке — синий индикатор, иначе зелёный
+        dot_col = (56, 189, 248, 255) if (pct_val == 100) else (52, 199, 89, 255)
+        d.ellipse([204, 8, 246, 50], fill=dot_col)
 
     # Крупные чёткие цифры (занимают нижние ~56% иконки)
     if pct_val is None:
@@ -102,12 +114,14 @@ def render_tray_sticker_png(kind: str, percent, charging: bool = False, connecte
         txt_color = (180, 188, 200, 240)
     else:
         txt = str(pct_val)
-        if charging or pct_val > 25:
-            txt_color = (74, 222, 128, 255)
-        elif pct_val > 15:
-            txt_color = (251, 191, 36, 255)
-        else:
+        if charging:
+            txt_color = (56, 189, 248, 255) if pct_val == 100 else (74, 222, 128, 255)
+        elif pct_val <= thresh:
             txt_color = (248, 113, 113, 255)
+        elif color_by_level:
+            txt_color = (251, 191, 36, 255) if pct_val <= min(70, thresh * 2) else (74, 222, 128, 255)
+        else:
+            txt_color = (245, 247, 251, 255)
 
     font = _get_font(124 if len(txt) >= 3 else 138)
     bbox = d.textbbox((0, 0), txt, font=font)
@@ -128,6 +142,20 @@ def render_tray_sticker_png(kind: str, percent, charging: bool = False, connecte
     return raw
 
 
-def render_tray_sticker_data_url(kind: str, percent, charging: bool = False, connected: bool = True) -> str:
-    raw = render_tray_sticker_png(kind, percent, charging=charging, connected=connected)
+def render_tray_sticker_data_url(
+    kind: str,
+    percent,
+    charging: bool = False,
+    connected: bool = True,
+    low_threshold: int = 20,
+    color_by_level: bool = True,
+) -> str:
+    raw = render_tray_sticker_png(
+        kind,
+        percent,
+        charging=charging,
+        connected=connected,
+        low_threshold=low_threshold,
+        color_by_level=color_by_level,
+    )
     return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")

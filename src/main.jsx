@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+import { TrayPopupView } from './components/TrayPopupView.jsx';
+import { TaskbarStripView } from './components/TaskbarStripView.jsx';
 import './styles/index.css';
 
 // Условная загрузка полифилла нативного <input type="checkbox" switch>
@@ -45,8 +47,14 @@ if (typeof document !== 'undefined') {
   }
 }
 
+const viewHash = typeof window !== 'undefined' ? window.location.hash : '';
+const rootMode = viewHash === '#popup' ? 'popup' : viewHash === '#taskbar' ? 'taskbar' : 'main';
+if (typeof document !== 'undefined') {
+  document.documentElement.setAttribute('data-view', rootMode);
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    {rootMode === 'popup' ? <TrayPopupView /> : rootMode === '#taskbar' || rootMode === 'taskbar' ? <TaskbarStripView /> : <App />}
   </React.StrictMode>
 );

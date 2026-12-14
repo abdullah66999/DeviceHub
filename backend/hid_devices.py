@@ -878,6 +878,10 @@ class _XINPUT_BATTERY_INFORMATION(ctypes.Structure):
     _fields_ = [("BatteryType", ctypes.c_ubyte), ("BatteryLevel", ctypes.c_ubyte)]
 
 
+class _XINPUT_VIBRATION(ctypes.Structure):
+    _fields_ = [("wLeftMotorSpeed", wintypes.WORD), ("wRightMotorSpeed", wintypes.WORD)]
+
+
 class GamepadDriver:
     """
     Читает заряд и статус зарядки геймпадов:
@@ -1052,3 +1056,26 @@ class GamepadDriver:
         self._poll_xbox()
         self._poll_flydigi()
         return dict(self._cache)
+
+    def vibrate(self, slot: int = 0, duration_ms: int = 260, intensity: float = 0.45) -> bool:
+        """Короткий вибро-отклик XInput геймпада (для теста или напоминания о разряде)."""
+        if not self._xinput:
+            return False
+        spd = max(0, min(65535, int(65535 * float(intensity))))
+        vib_on = _XINPUT_VIBRATION(spd, spd)
+        vib_off = _XINPUT_VIBRATION(0, 0)
+        try:
+            idx = max(0, min(3, int(slot)))
+            if self._xinput.XInputSetState(idx, ctypes.byref(vib_on)) != 0:
+                return False
+            def _stop():
+                try:
+                    self._xinput.XInputSetState(idx, ctypes.byref(vib_off))
+                except Exception:
+                    pass
+            t = threading.Timer(max(0.08, min(1.5, duration_ms / 1000.0)), _stop)
+            t.daemon = True
+            t.start()
+            return True
+        except Exception:
+            return False
