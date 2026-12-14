@@ -1,6 +1,6 @@
 {
   "name": "device-hub",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "DeviceHub — центр управления и мониторинга заряда беспроводной периферии в стиле Apple Liquid Glass",
   "author": "Fozzi",
   "main": "electron/main.cjs",

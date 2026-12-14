@@ -86,20 +86,21 @@ export function TrayPopupView() {
         {/* Верх: переключатель если несколько устройств + имя + процент */}
         <div className="flex flex-col gap-2">
           {devices.length > 1 && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {devices.map((d) => (
+            <div className="flex items-center gap-1.5 w-full">
+              {devices.slice(0, 4).map((d) => (
                 <button
                   key={d.id}
                   type="button"
                   onClick={() => setActiveId(d.id)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold ios-spring cursor-pointer shrink-0 ${
+                  title={d.shortName || d.name}
+                  className={`inline-flex items-center justify-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-semibold ios-spring cursor-pointer min-w-0 flex-1 ${
                     d.id === dev.id
                       ? 'bg-[var(--text-primary)] text-[var(--bg-base)]'
                       : 'bg-[var(--glass-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <KindIcon kind={d.kind} className="w-3 h-3" />
-                  <span className="truncate max-w-[78px]">{d.shortName || d.name}</span>
+                  <KindIcon kind={d.kind} className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{d.shortName || d.name}</span>
                 </button>
               ))}
             </div>

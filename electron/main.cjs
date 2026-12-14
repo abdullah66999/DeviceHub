@@ -236,7 +236,7 @@ function startPopupWatchLoop() {
 function ensurePopupWindow() {
   if (popupWindow && !popupWindow.isDestroyed()) return popupWindow;
   popupWindow = new BrowserWindow({
-    width: 376,
+    width: 404,
     height: 320,
     frame: false,
     transparent: true,
@@ -265,7 +265,7 @@ function ensurePopupWindow() {
 
 function showTrayPopup(deviceId, anchorRect = null) {
   const win = ensurePopupWindow();
-  const POP_W = 376;
+  const POP_W = 404;
   const POP_H = 320;
   const cursorPt = screen.getCursorScreenPoint();
   const pt = anchorRect ? { x: anchorRect.x, y: anchorRect.y } : cursorPt;
@@ -276,10 +276,10 @@ function showTrayPopup(deviceId, anchorRect = null) {
   const x = Math.max(wa.x + 8, Math.min(wa.x + wa.width - POP_W - 8, Math.round(targetCenterX - POP_W / 2)));
 
   // Если иконка находится в скрытом окне переполнения трея (^), она выше панели задач:
-  // поднимаем карточку над всем системным окном ^, чтобы оно не перекрывало низ карточки.
+  // ставим карточку аккуратно прямо над системным окном ^ (~6-10px выше его верхней грани).
   const isOverflowTray = Boolean(anchorRect && anchorRect.width > 0 && anchorRect.y < wa.y + wa.height - 8);
   const y = isOverflowTray
-    ? Math.max(wa.y + 8, Math.min(anchorRect.y - POP_H - 28, wa.y + wa.height - POP_H - 168))
+    ? Math.max(wa.y + 8, Math.min(anchorRect.y - POP_H - 14, wa.y + wa.height - POP_H - 122))
     : wa.y + wa.height - POP_H - 10;
 
   popupAnchorBounds = anchorRect || { x: cursorPt.x - 14, y: cursorPt.y - 14, width: 28, height: 28 };
