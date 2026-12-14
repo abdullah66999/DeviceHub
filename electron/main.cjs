@@ -658,6 +658,7 @@ function createWindow(startHiddenOverride = null) {
     backgroundColor: '#e9edf5',
     center: true,
     resizable: true,
+    maximizable: true,
     show: true,
     icon: fs.existsSync(APP_ICO_PATH) ? APP_ICO_PATH : APP_PNG_PATH,
     webPreferences: {
@@ -684,7 +685,19 @@ function createWindow(startHiddenOverride = null) {
         mainWindow.webContents.send('ui:open-device', pendingOpenDeviceId);
         pendingOpenDeviceId = null;
       }
+      mainWindow.webContents.send('window:maximized', mainWindow.isMaximized());
       mainWindow.focus();
+    }
+  });
+
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximized', true);
+    }
+  });
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window:maximized', false);
     }
   });
 
@@ -796,6 +809,14 @@ ipcMain.on('app:open-external', (_, url) => {
 });
 
 ipcMain.on('window:minimize', () => mainWindow?.minimize());
+ipcMain.on('window:toggle-maximize', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+});
 ipcMain.on('window:hide', () => hideWindowToTray());
 ipcMain.on('mic:monitoring-state', (_, active) => {
   micMonitoringActive = Boolean(active);

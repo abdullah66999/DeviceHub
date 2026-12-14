@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('deviceHub', {
   copyDiagnostics: () => ipcRenderer.send('daemon:command', { action: 'get_diagnostics' }),
 
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.send('window:toggle-maximize'),
   hideToTray: () => ipcRenderer.send('window:hide'),
   setMicMonitoringActive: (active) => ipcRenderer.send('mic:monitoring-state', Boolean(active)),
 
@@ -66,5 +67,10 @@ contextBridge.exposeInMainWorld('deviceHub', {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('app:settings', handler);
     return () => ipcRenderer.removeListener('app:settings', handler);
+  },
+  onWindowMaximized: (cb) => {
+    const handler = (_, maximized) => cb(Boolean(maximized));
+    ipcRenderer.on('window:maximized', handler);
+    return () => ipcRenderer.removeListener('window:maximized', handler);
   },
 });

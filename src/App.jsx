@@ -5,6 +5,8 @@ import {
   Settings,
   Plus,
   Minus,
+  Maximize2,
+  Minimize2,
   X,
   ArrowLeft,
   ChevronRight,
@@ -156,6 +158,7 @@ export default function App() {
     autoLaunch: false,
     startMinimized: false,
   });
+  const [isMaximized, setIsMaximized] = useState(false);
 
   const [themeMode, setThemeMode] = useState(() => {
     try {
@@ -264,6 +267,10 @@ export default function App() {
       if (inp) setInputState(inp);
     });
 
+    const unsubMaximized = api.onWindowMaximized?.((val) => {
+      setIsMaximized(Boolean(val));
+    });
+
     api.requestState();
     api.requestAppSettings?.();
 
@@ -274,6 +281,7 @@ export default function App() {
       unsubAppSettings?.();
       unsubScan?.();
       unsubInputLive?.();
+      unsubMaximized?.();
     };
   }, [showToast]);
 
@@ -438,14 +446,25 @@ export default function App() {
           <button
             onClick={() => window.deviceHub?.minimizeWindow()}
             aria-label="Свернуть"
+            title="Свернуть"
             className="w-8 h-8 rounded-full hover:bg-[var(--glass-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] ios-spring cursor-pointer"
           >
             <Minus className="w-4 h-4" />
           </button>
 
           <button
+            onClick={() => window.deviceHub?.toggleMaximizeWindow?.()}
+            aria-label={isMaximized ? 'Восстановить окно' : 'Развернуть на весь экран'}
+            title={isMaximized ? 'Восстановить окно' : 'На весь экран'}
+            className="w-8 h-8 rounded-full hover:bg-[var(--glass-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] ios-spring cursor-pointer"
+          >
+            {isMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
             onClick={() => window.deviceHub?.hideToTray()}
             aria-label="Скрыть в трей"
+            title="Скрыть в трей"
             className="w-8 h-8 rounded-full hover:bg-[#FF3B30]/15 flex items-center justify-center text-[var(--text-secondary)] hover:text-[#FF3B30] ios-spring cursor-pointer"
           >
             <X className="w-4 h-4" />
