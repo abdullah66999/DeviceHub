@@ -107,6 +107,7 @@ class DeviceHubDaemon:
         self._prev_volume_before_cs2 = None
         self._input_emit_lock = threading.Lock()
         self._input_emit_timer = None
+        self._photo_fetching = set()
 
         self.config = self._load_config()
         self.sys_ctrl = SystemControl()
@@ -340,6 +341,7 @@ class DeviceHubDaemon:
         color_by_level = bool(self.config.get("trayColorByLevel", True))
 
         result = []
+        config_dirty = False
         for udev in self.config.get("userDevices", []):
             uid = udev.get("id")
             vid = (udev.get("vid") or "").upper()
@@ -356,13 +358,46 @@ class DeviceHubDaemon:
                 or bt_by_name.get(uname_low)
             )
             if live:
+                # Авто-уточнение точной модели (например, X11 / X6 / X3 Max вместо общего 1D57:FA60 -> X3)
+                live_extra = live.get("extra") or {}
+                res_id = live_extra.get("resolvedModelId")
+                res_name = live.get("name")
+                res_brand = live_extra.get("resolvedBrand")
+                if res_id and res_name and not udev.get("customRenamed"):
+                    cur_name = udev.get("name") or ""
+                    is_placeholder = cur_name in ("", "Устройство", "Attack Shark", "2.4G Wireless Device", "Attack Shark (2.4 ГГц)", "Attack Shark (2.4 ГГц 8K)")
+                    is_legacy_x3_mismatch = (cur_name == "Attack Shark X3" and res_id != "attack_shark_x3")
+                    model_changed = bool(udev.get("resolvedModelId") and udev.get("resolvedModelId") != res_id)
+                    if is_placeholder or is_legacy_x3_mismatch or model_changed or udev.get("resolvedModelId") != res_id:
+                        if is_placeholder or is_legacy_x3_mismatch or model_changed:
+                            udev["name"] = res_name
+                            udev["shortName"] = res_name
+                            if res_brand:
+                                udev["brand"] = res_brand
+                            config_dirty = True
+                        if udev.get("resolvedModelId") != res_id:
+                            udev["resolvedModelId"] = res_id
+                            config_dirty = True
+                        if res_id == "attack_shark_x3" and not udev.get("image"):
+                            udev["image"] = "./assets/attack_shark_x3.png"
+                            config_dirty = True
+                        elif res_id != "attack_shark_x3" and udev.get("image") in (None, "", "./assets/attack_shark_x3.png"):
+                            if uid not in self._photo_fetching:
+                                self._photo_fetching.add(uid)
+                                threading.Thread(
+                                    target=self._async_fetch_device_photo,
+                                    args=(uid, res_name, udev.get("kind") or live.get("kind") or "mouse", vid, pid),
+                                    daemon=True,
+                                ).start()
+
                 merged = dict(live)
                 merged["id"] = uid
                 merged["name"] = udev.get("name") or live["name"]
                 merged["shortName"] = udev.get("shortName") or merged["name"]
                 merged["kind"] = udev.get("kind") or live["kind"]
-                merged["brand"] = udev.get("brand") or ""
-                merged["image"] = udev.get("image") or f"./assets/{uid}.png"
+                merged["brand"] = udev.get("brand") or res_brand or ""
+                default_img = "./assets/attack_shark_x3.png" if uid == "attack_shark_x3" else f"./assets/{uid}.png"
+                merged["image"] = udev.get("image") or default_img
                 merged["tint"] = "white"
                 merged["lowThreshold"] = udev.get("lowThreshold")
                 merged["linkedTo"] = linked_to
@@ -418,12 +453,21 @@ class DeviceHubDaemon:
                         kind, pct, False, present, low_threshold=dev_thresh, color_by_level=color_by_level
                     ),
                 })
+        if config_dirty:
+            self._save_config()
         self.history.save()
         return result
 
+    def _collect_native_extra_items(self) -> list:
+        items = list(self._extra_states.values())
+        shark_state = self.shark.get_state().to_dict()
+        if shark_state.get("donglePresent"):
+            items.append(shark_state)
+        return items
+
     def _refresh_discovered(self):
         scanned = scan_connected_hid_devices(
-            native_extra_items=list(self._extra_states.values()),
+            native_extra_items=self._collect_native_extra_items(),
             bt_items=self._bt_states,
         )
         self._discovered_devices = scanned
@@ -459,6 +503,7 @@ class DeviceHubDaemon:
                         "keyboard": "./assets/ajazz_ak820_max.png",
                         "gamepad": "./assets/attack_shark_x3.png",
                     }
+                    res_model_id = (item.get("extra") or {}).get("resolvedModelId")
                     entry = {
                         "id": item["id"],
                         "name": item["name"],
@@ -469,9 +514,15 @@ class DeviceHubDaemon:
                         "pid": vp[1],
                         "image": BUILTIN_ASSETS_BY_VIDPID.get(vp) or defaults.get(item.get("kind"), "./assets/mchose_v9_pro.png"),
                     }
+                    if res_model_id:
+                        entry["resolvedModelId"] = res_model_id
+                    if res_model_id == "attack_shark_x3":
+                        entry["image"] = "./assets/attack_shark_x3.png"
                     user_devs.append(entry)
                     added_names.append(entry["name"])
-                    if vp not in BUILTIN_ASSETS_BY_VIDPID:
+                    is_placeholder = entry["name"] in ("Attack Shark (2.4 ГГц)", "Attack Shark (2.4 ГГц 8K)")
+                    if vp not in BUILTIN_ASSETS_BY_VIDPID and res_model_id != "attack_shark_x3" and not is_placeholder:
+                        self._photo_fetching.add(entry["id"])
                         threading.Thread(
                             target=self._async_fetch_device_photo,
                             args=(entry["id"], entry["name"], entry["kind"], vp[0], vp[1]),
@@ -591,7 +642,7 @@ class DeviceHubDaemon:
             if not self._discovered_devices:
                 try:
                     self._discovered_devices = scan_connected_hid_devices(
-                        native_extra_items=list(self._extra_states.values()),
+                        native_extra_items=self._collect_native_extra_items(),
                         bt_items=self._bt_states,
                     )
                 except Exception:
@@ -605,7 +656,7 @@ class DeviceHubDaemon:
             except Exception:
                 pass
             scanned = scan_connected_hid_devices(
-                native_extra_items=list(self._extra_states.values()),
+                native_extra_items=self._collect_native_extra_items(),
                 bt_items=self._bt_states,
             )
             self._discovered_devices = scanned
@@ -672,6 +723,8 @@ class DeviceHubDaemon:
         elif action == "update_device":
             dev_id = cmd.get("id")
             patch = cmd.get("patch") or {}
+            if (patch.get("name") or "").strip():
+                patch["customRenamed"] = True
             img_data = patch.pop("imageDataUrl", None)
             if img_data:
                 try:

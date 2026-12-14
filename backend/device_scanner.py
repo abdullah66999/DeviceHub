@@ -83,7 +83,11 @@ KNOWN_MODELS_BY_VIDPID = {
     (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset", "MCHOSE"),
     (0x3837, 0x6045): ("mchose_x9", "MCHOSE X9", "headset", "MCHOSE"),
     (0x3142, 0x00C3): ("fifine_ht6", "FIFINE HT6 Wireless", "headset", "FIFINE"),
-    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse", "Attack Shark"),
+    # 1D57:FA60 / FA65 — общий Beken-донгл Attack Shark (X3, X11, X6, R1, V3, Delux M600/M900 Pro):
+    # точную модель определяет байт r[1] в HID-пакете 03 <MM> 40 ..., поэтому базовое имя нейтральное.
+    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark (2.4 ГГц)", "mouse", "Attack Shark"),
+    (0x1D57, 0xFA65): ("attack_shark_x3", "Attack Shark (2.4 ГГц 8K)", "mouse", "Attack Shark"),
+    (0x1D57, 0xFA55): ("attack_shark_x11_wired", "Attack Shark X11", "mouse", "Attack Shark"),
     (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard", "AJAZZ"),
     # Sony DualSense / DualShock / PULSE 3D
     (0x054C, 0x0CE6): ("sony_dualsense", "Sony DualSense", "gamepad", "Sony"),
@@ -130,13 +134,13 @@ KNOWN_BATTERY_DRIVERS = {
     (0x291D, 0x385D): ("mchose_v9_pro", "MCHOSE V9 Pro", "headset"),
     (0x3837, 0x6045): ("mchose_x9", "MCHOSE X9", "headset"),
     (0x3142, 0x00C3): ("fifine_ht6", "FIFINE HT6 Wireless", "headset"),
-    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark X3", "mouse"),
+    (0x1D57, 0xFA60): ("attack_shark_x3", "Attack Shark (2.4 ГГц)", "mouse"),
+    (0x1D57, 0xFA65): ("attack_shark_x3", "Attack Shark (2.4 ГГц 8K)", "mouse"),
     (0x0C45, 0xFEFC): ("ajazz_ak820_max", "AJAZZ AK820 MAX", "keyboard"),
 }
 
 BUILTIN_ASSETS_BY_VIDPID = {
     ("291D", "385D"): "./assets/mchose_v9_pro.png",
-    ("1D57", "FA60"): "./assets/attack_shark_x3.png",
     ("0C45", "FEFC"): "./assets/ajazz_ak820_max.png",
 }
 

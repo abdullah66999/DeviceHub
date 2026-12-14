@@ -123,21 +123,73 @@ class MchoseV9ProDriver:
         return self.state
 
 
+# Общий 2.4 ГГц ресивер Beken (1D57:FA60 / 1D57:FA65) используется десятками мышек Attack Shark и Delux.
+# Точную модель определяет байт r[1] в входном HID-пакете 03 <MM> ... (по спеке OpenMouse / AttackShark PROTOCOL).
+ATTACK_SHARK_MODEL_MAP = {
+    0x55: ("attack_shark_x11", "Attack Shark X11", "Attack Shark", False),
+    0x07: ("attack_shark_x11_se", "Attack Shark X11 SE", "Attack Shark", False),
+    0xBE: ("attack_shark_x11_pro", "Attack Shark X11 Pro", "Attack Shark", False),
+    0x10: ("attack_shark_x3", "Attack Shark X3", "Attack Shark", True),
+    0x85: ("attack_shark_x6", "Attack Shark X6", "Attack Shark", True),
+    0x4D: ("attack_shark_x3", "Attack Shark X3", "Attack Shark", False),
+    0x4E: ("attack_shark_x3_max", "Attack Shark X3 Max", "Attack Shark", False),
+    0x01: ("attack_shark_x3_pro", "Attack Shark X3 Pro", "Attack Shark", False),
+    0x24: ("attack_shark_v6", "Attack Shark V6", "Attack Shark", False),
+    0xE5: ("attack_shark_v3_pro", "Attack Shark V3 Pro", "Attack Shark", False),
+    0xEA: ("attack_shark_v3", "Attack Shark V3", "Attack Shark", False),
+    0xB1: ("attack_shark_x1", "Attack Shark X1", "Attack Shark", False),
+    0x02: ("attack_shark_x8_se", "Attack Shark X8 SE", "Attack Shark", False),
+    0x06: ("attack_shark_x8_plus", "Attack Shark X8 Plus", "Attack Shark", False),
+    0x08: ("attack_shark_x8_pro", "Attack Shark X8 Pro", "Attack Shark", False),
+    0x04: ("attack_shark_g3", "Attack Shark G3", "Attack Shark", False),
+    0x0E: ("attack_shark_g3_pro", "Attack Shark G3 Pro", "Attack Shark", False),
+    0x20: ("delux_m600_pro", "Delux M600 Pro", "Delux", False),
+    0x30: ("delux_m900_pro", "Delux M900 Pro", "Delux", False),
+    0x3D: ("delux_m900_pro", "Delux M900 Pro", "Delux", False),
+    0x47: ("io_nova_se", "IO Nova SE", "IO", False),
+}
+
+
+def decode_attack_shark_packet(r: list) -> dict:
+    """Разбирает 5-байтовый HID-пакет 03 <MM> <EV> <ST> <NN> с донгла Beken 1D57:FA60 / FA65."""
+    if not r or len(r) < 5 or int(r[0]) != 0x03:
+        return {}
+    model = int(r[1])
+    info = ATTACK_SHARK_MODEL_MAP.get(model)
+    out = {"modelByte": model, "modelHex": f"0x{model:02X}"}
+    if info:
+        out["slug"], out["name"], out["brand"], out["tenths"] = info
+    else:
+        out["tenths"] = False
+    if int(r[2]) in (0x40, 0x41) and int(r[4]) <= 100:
+        st = int(r[3])
+        raw_val = int(r[4])
+        is_tenths = bool(out["tenths"]) and raw_val <= 10
+        out["hasBattery"] = True
+        out["percent"] = min(100, raw_val * 10) if is_tenths else raw_val
+        out["charging"] = (st == 0x03)
+        out["stepPercent"] = 10 if out["tenths"] else 1
+    else:
+        out["hasBattery"] = False
+    return out
+
+
 class AttackSharkX3Driver:
     """
-    Фоновый листенер для мыши Attack Shark X3 (1D57:FA60).
+    Фоновый листенер для мышек Attack Shark / Delux на ресивере Beken (1D57:FA60 / FA65).
     Приёмник сам шлёт пакет статуса раз в ~2 секунды на интерфейс IF=2, Usage Page 000A:
       03 MM 40 ST NN
-      - MM = код модели (0x10 у ревизии X3/X6/R1 передаёт заряд десятками: 0..10 -> 0..100%)
+      - MM = точный байт модели (0x55 = X11, 0x10 = X3/R1, 0x85 = X6, 0x4E = X3 Max и т.д.)
       - ST = статус (0x01 батарея, 0x02 от кабеля, 0x03 заряжается)
-      - NN = уровень заряда
+      - NN = уровень заряда (% или десятки для 0x10/0x85)
     """
 
     VID = 0x1D57
     PID = 0xFA60
+    PIDS = (0xFA60, 0xFA65)
 
     def __init__(self, on_update=None):
-        self.state = DeviceState("attack_shark_x3", "Attack Shark X3", "mouse", self.VID, self.PID)
+        self.state = DeviceState("attack_shark_x3", "Attack Shark (2.4 ГГц)", "mouse", self.VID, self.PID)
         self._on_update = on_update
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -160,16 +212,20 @@ class AttackSharkX3Driver:
             return self.state
 
     def _find_path(self):
-        devs = [
-            d for d in hid.enumerate(self.VID, self.PID)
-            if d["interface_number"] == 2 and d["usage_page"] == 0x000A
-        ]
-        return devs[0]["path"] if devs else None
+        for target_pid in self.PIDS:
+            devs = [
+                d for d in hid.enumerate(self.VID, target_pid)
+                if d["interface_number"] == 2 and d["usage_page"] == 0x000A
+            ]
+            if devs:
+                return devs[0]["path"], target_pid
+        return None, self.PID
 
     def _run(self):
         while not self._stop.is_set():
-            path = self._find_path()
+            path, found_pid = self._find_path()
             with self._lock:
+                self.state.pid = found_pid
                 self.state.dongle_present = path is not None
                 if not path:
                     self.state.connected = False
@@ -188,30 +244,34 @@ class AttackSharkX3Driver:
                         r = h.read(64)
                     except Exception:
                         break
-                    if r and len(r) >= 5 and r[0] == 0x03 and r[2] in (0x40, 0x41) and r[4] <= 100:
-                        model = int(r[1])
-                        st = int(r[3])
-                        raw_val = int(r[4])
-                        # Ревизия с маркером модели 0x10 отдаёт заряд десятками (0..10)
-                        pct = min(100, raw_val * 10) if model == 0x10 else raw_val
-                        charging = (st == 0x03)
+                    decoded = decode_attack_shark_packet(r)
+                    if decoded:
                         changed = False
                         with self._lock:
-                            if (
-                                self.state.percent != pct
-                                or self.state.charging != charging
-                                or not self.state.connected
-                            ):
-                                changed = True
                             self.state.dongle_present = True
-                            self.state.connected = True
-                            self.state.sleeping = False
-                            self.state.percent = pct
-                            self.state.charging = charging
-                            self.state.last_updated = time.time()
-                            self.state.extra["modelByte"] = f"0x{model:02X}"
-                            self.state.extra["stepPercent"] = 10 if model == 0x10 else 1
-                            self._last_packet_mono = time.monotonic()
+                            self.state.extra["modelByte"] = decoded["modelHex"]
+                            if decoded.get("slug") and decoded.get("name"):
+                                if self.state.name != decoded["name"]:
+                                    changed = True
+                                self.state.name = decoded["name"]
+                                self.state.extra["resolvedModelId"] = decoded["slug"]
+                                self.state.extra["resolvedBrand"] = decoded["brand"]
+                            if decoded.get("hasBattery"):
+                                pct = decoded["percent"]
+                                charging = decoded["charging"]
+                                if (
+                                    self.state.percent != pct
+                                    or self.state.charging != charging
+                                    or not self.state.connected
+                                ):
+                                    changed = True
+                                self.state.connected = True
+                                self.state.sleeping = False
+                                self.state.percent = pct
+                                self.state.charging = charging
+                                self.state.last_updated = time.time()
+                                self.state.extra["stepPercent"] = decoded["stepPercent"]
+                                self._last_packet_mono = time.monotonic()
                         if changed and self._on_update:
                             self._on_update()
                     time.sleep(0.1)
@@ -825,7 +885,7 @@ class Compx24GDriver:
     def poll(self) -> dict:
         devs = [
             d for vid in self.VIDS for d in hid.enumerate(vid, 0)
-            if not (vid == 0x1D57 and int(d.get("product_id") or 0) == 0xFA60)
+            if not (vid == 0x1D57 and int(d.get("product_id") or 0) in (0xFA60, 0xFA65))
             and d.get("interface_number") == 2 and d.get("usage_page") == 0x000A
         ]
         if not devs:
@@ -841,13 +901,14 @@ class Compx24GDriver:
                 deadline = time.monotonic() + 0.12
                 while time.monotonic() < deadline:
                     r = h.read(64)
-                    if r and len(r) >= 5 and r[0] == 0x03 and r[2] in (0x40, 0x41) and r[4] <= 100:
-                        model = int(r[1])
-                        st = int(r[3])
-                        raw_val = int(r[4])
-                        pct = min(100, raw_val * 10) if model == 0x10 and raw_val <= 10 else raw_val
-                        name = (d.get("product_string") or f"Wireless Mouse ({pid:04X})").strip()
+                    decoded = decode_attack_shark_packet(r)
+                    if decoded.get("hasBattery"):
+                        name = decoded.get("name") or (d.get("product_string") or f"Wireless Mouse ({pid:04X})").strip()
                         dev_id = f"custom_{vid:04x}_{pid:04x}"
+                        extra = {"protocol": "2.4GHz HID", "modelByte": decoded["modelHex"]}
+                        if decoded.get("slug"):
+                            extra["resolvedModelId"] = decoded["slug"]
+                            extra["resolvedBrand"] = decoded["brand"]
                         self._cache[dev_id] = {
                             "id": dev_id,
                             "name": name,
@@ -857,10 +918,10 @@ class Compx24GDriver:
                             "donglePresent": True,
                             "connected": True,
                             "sleeping": False,
-                            "percent": pct,
-                            "charging": (st == 0x03),
+                            "percent": decoded["percent"],
+                            "charging": decoded["charging"],
                             "lastUpdated": int(time.time() * 1000),
-                            "extra": {"protocol": "2.4GHz HID"},
+                            "extra": extra,
                         }
                         break
                     time.sleep(0.02)
