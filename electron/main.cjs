@@ -218,14 +218,14 @@ function startPopupWatchLoop() {
     try {
       const pt = screen.getCursorScreenPoint();
       const pb = popupWindow.getBounds();
-      const inPopup = pt.x >= pb.x - 8 && pt.x <= pb.x + pb.width + 8 && pt.y >= pb.y - 8 && pt.y <= pb.y + pb.height + 10;
+      const inPopup = pt.x >= pb.x - 10 && pt.x <= pb.x + pb.width + 10 && pt.y >= pb.y - 10 && pt.y <= pb.y + pb.height + 36;
       const ab = popupAnchorBounds;
-      const inAnchor = ab && pt.x >= ab.x - 10 && pt.x <= ab.x + ab.width + 10 && pt.y >= ab.y - 10 && pt.y <= ab.y + ab.height + 10;
+      const inAnchor = ab && pt.x >= ab.x - 12 && pt.x <= ab.x + ab.width + 12 && pt.y >= ab.y - 12 && pt.y <= ab.y + ab.height + 12;
       if (inPopup || inAnchor) {
         missTicks = 0;
       } else {
         missTicks += 1;
-        if (missTicks >= 3) {
+        if (missTicks >= 4) {
           hideTrayPopup();
         }
       }
@@ -274,7 +274,13 @@ function showTrayPopup(deviceId, anchorRect = null) {
 
   const targetCenterX = anchorRect ? anchorRect.x + anchorRect.width / 2 : cursorPt.x;
   const x = Math.max(wa.x + 8, Math.min(wa.x + wa.width - POP_W - 8, Math.round(targetCenterX - POP_W / 2)));
-  const y = wa.y + wa.height - POP_H - 10;
+
+  // Если иконка находится в скрытом окне переполнения трея (^), она выше панели задач:
+  // поднимаем карточку над всем системным окном ^, чтобы оно не перекрывало низ карточки.
+  const isOverflowTray = Boolean(anchorRect && anchorRect.width > 0 && anchorRect.y < wa.y + wa.height - 8);
+  const y = isOverflowTray
+    ? Math.max(wa.y + 8, Math.min(anchorRect.y - POP_H - 28, wa.y + wa.height - POP_H - 168))
+    : wa.y + wa.height - POP_H - 10;
 
   popupAnchorBounds = anchorRect || { x: cursorPt.x - 14, y: cursorPt.y - 14, width: 28, height: 28 };
   win.setBounds({ x, y, width: POP_W, height: POP_H });
@@ -436,8 +442,9 @@ function updateTrayFromState(state) {
       const colorMode = state?.config?.trayColorByLevel !== false;
       for (const dev of devices) {
         const effThresh = dev.lowThreshold || globalThresh;
-        const sig = `${dev.kind}:${dev.percent}:${dev.charging}:${dev.connected}:${effThresh}:${colorMode}`;
-        const tooltip = formatDeviceTrayLine(dev) + (snapActive ? '\nSnap Tap: ВКЛ' : '');
+        const popupEnabled = state?.config?.trayPopupOnHover !== false;
+        const sig = `${dev.kind}:${dev.percent}:${dev.charging}:${dev.connected}:${effThresh}:${colorMode}:${popupEnabled}`;
+        const tooltip = popupEnabled ? '' : (formatDeviceTrayLine(dev) + (snapActive ? '\nSnap Tap: ВКЛ' : ''));
         let entry = deviceTrays.get(dev.id);
         const img = dev.trayIcon
           ? nativeImage.createFromDataURL(dev.trayIcon)
